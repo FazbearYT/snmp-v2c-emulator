@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from shutil import copy2, copymode
-from tempfile import TemporaryDirectory
+from shutil import copy2, copymode, rmtree
+from stat import S_IREAD, S_IWRITE
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -154,17 +157,28 @@ def _check_distinct_paths(device: Path, scenario: Path) -> None:
         raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
 
 
+def _remove_backup(backup: Path) -> None:
+    if os.name == "nt" and backup.exists():
+        backup.chmod(S_IREAD | S_IWRITE)
+    rmtree(backup.parent)
+
+
 def _write_pair(device: Path, scenario: Path, device_text: str, scenario_text: str) -> None:
     with (
         TemporaryDirectory(dir=device.parent) as device_folder,
         TemporaryDirectory(dir=scenario.parent) as scenario_folder,
+        ExitStack() as backup_cleanup,
     ):
         device_temp = Path(device_folder) / "device.json"
         scenario_temp = Path(scenario_folder) / "scenario.json"
-        backup = Path(device_folder) / "device-old.json"
         device_temp.write_text(device_text, encoding="utf-8")
         scenario_temp.write_text(scenario_text, encoding="utf-8")
+        backup = None
         if device.exists():
+            backup = (
+                Path(mkdtemp(prefix="snmp-config-backup-", dir=device.parent)) / "device-old.json"
+            )
+            backup_cleanup.callback(_remove_backup, backup)
             copy2(device, backup)
             copymode(device, device_temp)
         if scenario.exists():
@@ -174,11 +188,27 @@ def _write_pair(device: Path, scenario: Path, device_text: str, scenario_text: s
         try:
             _check_distinct_paths(device, scenario)
             scenario_temp.replace(scenario)
-        except (OSError, ConfigurationError):
-            if backup.exists():
-                backup.replace(device)
-            else:
-                device.unlink()
+        except (OSError, ConfigurationError) as save_error:
+            try:
+                if backup is None:
+                    device.unlink()
+                else:
+                    backup.replace(device)
+            except OSError as rollback_error:
+                if backup is None:
+                    recovery = (
+                        f"Удалите созданный файл устройства после снятия блокировки: {device}"
+                    )
+                else:
+                    backup_cleanup.pop_all()
+                    recovery = (
+                        f"Исходный файл устройства сохранён: {backup}\n"
+                        f"Восстановите его по пути: {device}"
+                    )
+                raise ConfigurationError(
+                    f"Не удалось сохранить сценарий {scenario}: {save_error}\n"
+                    f"Не удалось отменить запись устройства: {rollback_error}\n{recovery}"
+                ) from rollback_error
             raise
 
 

@@ -197,6 +197,7 @@ def test_new_paths_may_alias_on_the_filesystem(
 def test_failed_second_replace_restores_device(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, device_already_exists: bool
 ) -> None:
+    tmp_path = tmp_path.resolve()
     device = read_device(EXAMPLES / "device.json")
     scenario = read_scenario(EXAMPLES / "cpu-step.json")
     device_path = tmp_path / "device.json"
@@ -219,3 +220,53 @@ def test_failed_second_replace_restores_device(
     if device_already_exists:
         assert device_path.read_text(encoding="utf-8") == "old device"
     assert scenario_path.read_text(encoding="utf-8") == "old scenario"
+    assert not list(tmp_path.glob("snmp-config-backup-*"))
+
+
+@pytest.mark.parametrize("device_already_exists", [False, True])
+def test_failed_rollback_leaves_recovery_information(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, device_already_exists: bool
+) -> None:
+    tmp_path = tmp_path.resolve()
+    device = read_device(EXAMPLES / "device.json")
+    scenario = read_scenario(EXAMPLES / "cpu-step.json")
+    device_path = tmp_path / "device.json"
+    scenario_path = tmp_path / "scenario.json"
+    if device_already_exists:
+        device_path.write_bytes(b"old device")
+    scenario_path.write_bytes(b"old scenario")
+    replace = Path.replace
+    unlink = Path.unlink
+
+    def replace_path(source: Path, target: Path) -> Path:
+        if target == scenario_path:
+            raise PermissionError("scenario is locked")
+        if source.name == "device-old.json":
+            raise PermissionError("device is locked")
+        return replace(source, target)
+
+    def unlink_path(path: Path, missing_ok: bool = False) -> None:
+        if path == device_path:
+            raise PermissionError("device is locked")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "replace", replace_path)
+    monkeypatch.setattr(Path, "unlink", unlink_path)
+
+    with pytest.raises(ConfigurationError) as error:
+        save_pair(device_path, scenario_path, device, scenario)
+
+    message = str(error.value)
+    assert "scenario is locked" in message
+    assert "device is locked" in message
+    assert str(device_path) in message
+    assert read_device(device_path) == device
+    assert scenario_path.read_bytes() == b"old scenario"
+    backups = list(tmp_path.glob("snmp-config-backup-*/device-old.json"))
+    if device_already_exists:
+        [backup] = backups
+        assert str(backup) in message
+        assert backup.read_bytes() == b"old device"
+    else:
+        assert not backups
+        assert "Удалите созданный файл устройства" in message
