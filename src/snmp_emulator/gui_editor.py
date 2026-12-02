@@ -40,6 +40,36 @@ def normalize_oid(value):
         return value
 
 
+class EditorNotebook(ttk.Notebook):
+    def __init__(self, parent: tk.Misc) -> None:
+        super().__init__(parent, style="Editor.TNotebook")
+        style = ttk.Style(self)
+        style.configure(
+            "Editor.TNotebook.Tab",
+            padding=(12, 6),
+            foreground="#24354b",
+            background="#e3eaf1",
+        )
+        style.map(
+            "Editor.TNotebook.Tab",
+            background=[("selected", "#304760"), ("active", "#d0deea")],
+            foreground=[("selected", "#ffffff")],
+            lightcolor=[("selected", "#304760")],
+            darkcolor=[("selected", "#304760")],
+            bordercolor=[("selected", "#304760")],
+        )
+        self.bind("<ButtonPress-1>", self._ignore_selected_tab)
+
+    def _ignore_selected_tab(self, event: tk.Event) -> str | None:
+        try:
+            clicked = self.index(f"@{event.x},{event.y}")
+        except tk.TclError:
+            return None
+        if clicked == self.index(self.select()):
+            return "break"
+        return None
+
+
 class Fields(ttk.Frame):
     def __init__(self, parent, side_by_side=False):
         super().__init__(parent)
@@ -367,7 +397,7 @@ class ConfigEditor:
         ttk.Button(toolbar, text="Открыть пару…", command=self.open).pack(side="left", padx=8)
         ttk.Label(toolbar, textvariable=self.source).pack(side="left", padx=6)
 
-        self.tabs = ttk.Notebook(frame)
+        self.tabs = EditorNotebook(frame)
         self.tabs.pack(fill="both", expand=True)
         self.device_tab = ttk.Frame(self.tabs, padding=12)
         self.scenario_tab = ttk.Frame(self.tabs, padding=12)
@@ -435,7 +465,7 @@ class ConfigEditor:
         self.outage.add("at", "Начало недоступности, с")
         self.outage.add("duration", "Длительность недоступности, с")
 
-        sections = ttk.Notebook(self.scenario_tab)
+        sections = EditorNotebook(self.scenario_tab)
         sections.pack(fill="both", expand=True)
         rules_tab = ttk.Frame(sections, padding=8)
         modes_tab = ttk.Frame(sections, padding=8)
@@ -469,6 +499,12 @@ class ConfigEditor:
             oid_choices=self.metric_oids,
         )
         self.rules.pack(fill="both", expand=True)
+        ttk.Label(
+            modes_tab,
+            text="Режим ответа действует с запуска до остановки эмулятора. "
+            "Временной интервал для отдельного OID не задаётся.",
+            wraplength=560,
+        ).pack(fill="x", pady=(0, 8))
         self.modes = RowsForm(
             modes_tab,
             (("oid", "OID", 188), ("mode", "Режим ответа", 110)),
