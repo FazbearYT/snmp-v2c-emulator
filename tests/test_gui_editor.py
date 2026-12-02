@@ -199,8 +199,8 @@ def test_outage_validation_and_unsupported_file_keep_loaded_pair(window, tmp_pat
 
     monkeypatch.setattr(gui_editor.messagebox, "askyesno", unexpected_confirmation)
     dialog = choose_paths(editor, monkeypatch, device, unknown)
-    dialog.confirm_button.invoke()
     assert "не поддерживается" in dialog.error.get("1.0", "end")
+    assert dialog.paths[1].get() == str(scenario)
     click(dialog, "Отмена")
     assert editor.paths == (device, scenario)
     assert editor.outage.variables["duration"].get() == "999"
@@ -237,25 +237,51 @@ def test_cancelled_save_leaves_editor_and_files_intact(window, tmp_path, monkeyp
     assert device.read_text(encoding="utf-8") == "old contents"
 
 
-def test_swapped_files_can_be_corrected_in_open_dialog(window, monkeypatch):
+def test_open_dialog_rejects_files_chosen_for_wrong_roles(window, monkeypatch):
     _, panel = window
     editor = open_step_editor(panel)
     device, scenario = editor.paths
-    dialog = choose_paths(editor, monkeypatch, scenario, device)
-    dialog.confirm_button.invoke()
+    dialog = choose_paths(editor, monkeypatch, scenario)
 
     assert dialog.winfo_exists()
     assert dialog.confirm_button.instate(["!disabled"])
     assert "файл сценария" in dialog.error.get("1.0", "end")
-    assert [path.get() for path in dialog.paths] == [str(scenario), str(device)]
+    assert dialog.paths[0].get() == str(device)
+
+    choices = iter((str(device), str(scenario)))
+    monkeypatch.setattr(gui_pair_dialog.filedialog, "askopenfilename", lambda **_: next(choices))
+    dialog.browse(1)
+    assert "файл устройства" in dialog.error.get("1.0", "end")
+    assert dialog.paths[1].get() == str(scenario)
     assert editor.paths == (device, scenario)
 
-    click(dialog, "Поменять местами")
+    dialog.browse(1)
     dialog.confirm_button.invoke()
     assert not dialog.winfo_exists()
     assert editor.window.grab_current() == editor.window
     assert editor.paths == (device, scenario)
     assert editor.status.get() == "Файлы открыты."
+
+
+def test_open_dialog_keeps_incompatible_paths_available_for_correction(
+    window, tmp_path, monkeypatch
+):
+    _, panel = window
+    editor = open_step_editor(panel)
+    device, scenario = editor.paths
+    contents = json.loads(scenario.read_text(encoding="utf-8"))
+    contents["rules"][0]["oid"] = "1.3.99"
+    incompatible = tmp_path / "incompatible.json"
+    incompatible.write_text(json.dumps(contents), encoding="utf-8")
+    dialog = choose_paths(editor, monkeypatch, device, incompatible)
+    assert dialog.paths[1].get() == str(incompatible)
+
+    dialog.confirm_button.invoke()
+    assert "unknown scenario OID: 1.3.99" in dialog.error.get("1.0", "end")
+    assert dialog.confirm_button.instate(["!disabled"])
+    assert editor.paths == (device, scenario)
+    assert dialog.paths[1].get() == str(incompatible)
+    click(dialog, "Отмена")
 
 
 def test_save_confirms_replacing_both_files_together(window, tmp_path, monkeypatch):

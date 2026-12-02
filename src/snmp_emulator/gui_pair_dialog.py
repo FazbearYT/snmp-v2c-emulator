@@ -6,6 +6,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .config import ConfigurationError
+from .config_editor import read_device, read_scenario
 
 
 class PairDialog(tk.Toplevel):
@@ -53,8 +54,6 @@ class PairDialog(tk.Toplevel):
 
         actions = ttk.Frame(frame)
         actions.grid(row=3, columnspan=3, sticky="ew", pady=(8, 0))
-        if not saving:
-            ttk.Button(actions, text="Поменять местами", command=self.swap).pack(side="left")
         ttk.Button(actions, text="Отмена", command=self.close).pack(side="right")
         self.confirm_button = ttk.Button(
             actions, text="Сохранить" if saving else "Открыть", command=self.confirm
@@ -120,14 +119,17 @@ class PairDialog(tk.Toplevel):
             )
         else:
             chosen = filedialog.askopenfilename(**options)
-        if chosen:
-            self.paths[index].set(chosen)
-            self.scroll_paths()
-
-    def swap(self) -> None:
-        device, scenario = (path.get() for path in self.paths)
-        self.paths[0].set(scenario)
-        self.paths[1].set(device)
+        if not chosen:
+            return
+        if not self.saving:
+            read_document = (read_device, read_scenario)[index]
+            try:
+                read_document(chosen)
+            except ConfigurationError as exc:
+                previous = "\nПредыдущий путь сохранён." if current else ""
+                self.show_error(f"{exc}{previous}")
+                return
+        self.paths[index].set(chosen)
         self.scroll_paths()
 
     def confirm(self) -> None:
@@ -143,14 +145,17 @@ class PairDialog(tk.Toplevel):
                     return
             accepted = self.accept(device, scenario)
         except (OSError, RuntimeError, ConfigurationError) as exc:
-            self.details.grid()
-            self.error.configure(state="normal")
-            self.error.delete("1.0", "end")
-            self.error.insert("1.0", str(exc))
-            self.error.configure(state="disabled")
+            self.show_error(str(exc))
             return
         if accepted and self.winfo_exists():
             self.close()
+
+    def show_error(self, message: str) -> None:
+        self.details.grid()
+        self.error.configure(state="normal")
+        self.error.delete("1.0", "end")
+        self.error.insert("1.0", message)
+        self.error.configure(state="disabled")
 
     def close(self) -> None:
         self.destroy()
