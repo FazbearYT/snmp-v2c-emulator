@@ -5,7 +5,7 @@ from test_gui import desktop as desktop
 from test_gui import pump_until, tk
 from test_gui import window as window
 
-from snmp_emulator import gui_editor
+from snmp_emulator import gui_editor, gui_pair_dialog
 from snmp_emulator.gui_editor import ttk
 
 
@@ -24,9 +24,20 @@ def click(container, text):
     button.invoke()
 
 
-def choose_paths(monkeypatch, dialog, *paths):
+def choose_paths(editor, monkeypatch, *paths, saving=False):
+    caption = "Сохранить для запуска…" if saving else "Открыть пару…"
+    click(editor.window, caption)
+    dialog = next(
+        widget
+        for widget in editor.window.winfo_children()
+        if isinstance(widget, gui_pair_dialog.PairDialog)
+    )
     choices = iter(str(path) for path in paths)
-    monkeypatch.setattr(gui_editor.filedialog, dialog, lambda **_: next(choices))
+    picker = "asksaveasfilename" if saving else "askopenfilename"
+    monkeypatch.setattr(gui_pair_dialog.filedialog, picker, lambda **_: next(choices))
+    for index in range(len(paths)):
+        dialog.browse(index)
+    return dialog
 
 
 def open_step_editor(panel):
@@ -44,9 +55,7 @@ def test_invalid_port_and_rule_mark_fields_without_saving(window, monkeypatch):
     editor.agent.variables["port"].set("потерян")
     editor.rules.fields.variables["step"].set("0")
     dialogs = []
-    monkeypatch.setattr(
-        gui_editor.filedialog, "asksaveasfilename", lambda **options: dialogs.append(options)
-    )
+    monkeypatch.setattr(gui_editor, "PairDialog", lambda *args, **kwargs: dialogs.append(args))
 
     click(editor.window, "Сохранить для запуска…")
     root.update()
@@ -90,17 +99,16 @@ def test_save_reopen_and_run_edited_pair(window, tmp_path, monkeypatch):
     editor.times.variables["update_interval"].set("0.05")
     editor.rules.fields.variables["step"].set("7")
     editor.rules.fields.variables["limit"].set("34")
-    choose_paths(monkeypatch, "asksaveasfilename", saved_device, saved_scenario)
-
-    click(editor.window, "Сохранить для запуска…")
+    dialog = choose_paths(editor, monkeypatch, saved_device, saved_scenario, saving=True)
+    dialog.confirm_button.invoke()
     assert not editor.window.winfo_exists()
     assert panel.mode.get() == "custom"
     assert panel.selected_paths() == (saved_device, saved_scenario)
     assert (source_device.read_bytes(), source_scenario.read_bytes()) == input_contents
 
     editor = open_step_editor(panel)
-    choose_paths(monkeypatch, "askopenfilename", saved_device, saved_scenario)
-    click(editor.window, "Открыть пару…")
+    dialog = choose_paths(editor, monkeypatch, saved_device, saved_scenario)
+    dialog.confirm_button.invoke()
     assert editor.agent.variables["port"].get() == str(port)
     assert editor.metrics.fields.variables["initial"].get() == "20"
     assert editor.rules.fields.variables["limit"].get() == "34"
@@ -160,8 +168,8 @@ def test_create_pair_with_sequence_and_oid_response(window, tmp_path, monkeypatc
     editor.modes.fields.variables["oid"].set(oid)
     editor.modes.fields.variables["mode"].set("noSuchInstance")
     device, scenario = tmp_path / "new-device.json", tmp_path / "new-scenario.json"
-    choose_paths(monkeypatch, "asksaveasfilename", device, scenario)
-    click(editor.window, "Сохранить для запуска…")
+    dialog = choose_paths(editor, monkeypatch, device, scenario, saving=True)
+    dialog.confirm_button.invoke()
 
     document = json.loads(scenario.read_text(encoding="utf-8"))
     assert document["rules"] == [{"type": "sequence", "oid": oid, "values": [15, 25]}]
@@ -185,11 +193,15 @@ def test_outage_validation_and_unsupported_file_keep_loaded_pair(window, tmp_pat
     unknown = tmp_path / "unsupported.json"
     contents = {**json.loads(scenario.read_text(encoding="utf-8")), "unknown": 1}
     unknown.write_text(json.dumps(contents), encoding="utf-8")
-    monkeypatch.setattr(gui_editor.messagebox, "askyesno", lambda *_args, **_kwargs: True)
-    choose_paths(monkeypatch, "askopenfilename", device, unknown)
-    click(editor.window, "Открыть пару…")
 
-    assert "не поддерживается" in editor.status.get()
+    def unexpected_confirmation(*_args, **_kwargs):
+        raise AssertionError("Invalid pair should not trigger the discard prompt")
+
+    monkeypatch.setattr(gui_editor.messagebox, "askyesno", unexpected_confirmation)
+    dialog = choose_paths(editor, monkeypatch, device, unknown)
+    dialog.confirm_button.invoke()
+    assert "не поддерживается" in dialog.error.get("1.0", "end")
+    click(dialog, "Отмена")
     assert editor.paths == (device, scenario)
     assert editor.outage.variables["duration"].get() == "999"
     assert json.loads(unknown.read_text(encoding="utf-8")) == contents
@@ -197,8 +209,8 @@ def test_outage_validation_and_unsupported_file_keep_loaded_pair(window, tmp_pat
     editor.outage.variables["duration"].set("3")
     saved_device = tmp_path / "edited-device.json"
     saved_scenario = tmp_path / "edited-scenario.json"
-    choose_paths(monkeypatch, "asksaveasfilename", saved_device, saved_scenario)
-    click(editor.window, "Сохранить для запуска…")
+    dialog = choose_paths(editor, monkeypatch, saved_device, saved_scenario, saving=True)
+    dialog.confirm_button.invoke()
     saved = json.loads(saved_scenario.read_text(encoding="utf-8"))
     assert saved["unavailability"] == {"at": 2, "duration": 3}
 
@@ -210,15 +222,65 @@ def test_cancelled_save_leaves_editor_and_files_intact(window, tmp_path, monkeyp
     editor.rules.fields.variables["limit"].set("70")
     device = tmp_path / "device.json"
     device.write_text("old contents", encoding="utf-8")
-    choose_paths(monkeypatch, "asksaveasfilename", device, "")
-
-    click(editor.window, "Сохранить для запуска…")
+    dialog = choose_paths(editor, monkeypatch, device, "", saving=True)
+    assert dialog.confirm_button.instate(["disabled"])
+    click(dialog, "Отмена")
     assert editor.window.winfo_exists()
     assert panel.selected_paths() == paths
     assert editor.rules.fields.variables["limit"].get() == "70"
     assert device.read_text(encoding="utf-8") == "old contents"
 
-    choose_paths(monkeypatch, "asksaveasfilename", device, device)
-    click(editor.window, "Сохранить для запуска…")
-    assert "разные файлы" in editor.status.get()
+    dialog = choose_paths(editor, monkeypatch, device, device, saving=True)
+    dialog.confirm_button.invoke()
+    assert "разные файлы" in dialog.error.get("1.0", "end")
+    click(dialog, "Отмена")
     assert device.read_text(encoding="utf-8") == "old contents"
+
+
+def test_swapped_files_can_be_corrected_in_open_dialog(window, monkeypatch):
+    _, panel = window
+    editor = open_step_editor(panel)
+    device, scenario = editor.paths
+    dialog = choose_paths(editor, monkeypatch, scenario, device)
+    dialog.confirm_button.invoke()
+
+    assert dialog.winfo_exists()
+    assert dialog.confirm_button.instate(["!disabled"])
+    assert "файл сценария" in dialog.error.get("1.0", "end")
+    assert [path.get() for path in dialog.paths] == [str(scenario), str(device)]
+    assert editor.paths == (device, scenario)
+
+    click(dialog, "Поменять местами")
+    dialog.confirm_button.invoke()
+    assert not dialog.winfo_exists()
+    assert editor.window.grab_current() == editor.window
+    assert editor.paths == (device, scenario)
+    assert editor.status.get() == "Файлы открыты."
+
+
+def test_save_confirms_replacing_both_files_together(window, tmp_path, monkeypatch):
+    _, panel = window
+    editor = open_step_editor(panel)
+    device, scenario = tmp_path / "device.json", tmp_path / "scenario.json"
+    device.write_bytes(b"old device")
+    scenario.write_bytes(b"old scenario")
+    dialog = choose_paths(editor, monkeypatch, device, scenario, saving=True)
+    answers = iter([False, True])
+    prompts = []
+
+    def confirm(_title, message, *, parent):
+        assert parent == dialog
+        prompts.append(message)
+        return next(answers)
+
+    monkeypatch.setattr(gui_pair_dialog.messagebox, "askyesno", confirm)
+    dialog.confirm_button.invoke()
+    assert dialog.winfo_exists()
+    assert device.read_bytes() == b"old device"
+    assert scenario.read_bytes() == b"old scenario"
+
+    dialog.confirm_button.invoke()
+    assert not editor.window.winfo_exists()
+    assert panel.selected_paths() == (device, scenario)
+    assert len(prompts) == 2
+    assert all(str(device) in message and str(scenario) in message for message in prompts)

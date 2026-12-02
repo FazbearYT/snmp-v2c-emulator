@@ -3,7 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from .config import AgentConfig, ConfigurationError
 from .config_editor import (
@@ -15,6 +15,7 @@ from .config_editor import (
 )
 from .domain.oid import ObjectIdentifier
 from .domain.types import SnmpDataType
+from .gui_pair_dialog import PairDialog
 
 TEXT_TYPES = (SnmpDataType.OCTET_STRING, SnmpDataType.OBJECT_IDENTIFIER, SnmpDataType.IP_ADDRESS)
 RULE_FIELDS = {
@@ -23,7 +24,6 @@ RULE_FIELDS = {
     "step": ("step", "limit"),
     "sequence": ("values",),
 }
-JSON_FILES = [("JSON", "*.json")]
 
 
 def number(value, convert):
@@ -385,6 +385,7 @@ class ConfigEditor:
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.paths = None
         self.directory = paths[0].parent
+        self.offered_paths = paths
         self.on_saved = on_saved
         self.source = tk.StringVar(self.window)
         self.status = tk.StringVar(self.window)
@@ -397,6 +398,18 @@ class ConfigEditor:
         ttk.Button(toolbar, text="Открыть пару…", command=self.open).pack(side="left", padx=8)
         ttk.Label(toolbar, textvariable=self.source).pack(side="left", padx=6)
 
+        footer = ttk.Frame(frame)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        actions = ttk.Frame(footer)
+        actions.pack(side="bottom", fill="x")
+        ttk.Button(actions, text="Проверить", command=self.validate).pack(side="left")
+        ttk.Button(actions, text="Сохранить для запуска…", command=self.save).pack(
+            side="left", padx=8
+        )
+        ttk.Button(actions, text="Закрыть", command=self.close).pack(side="right")
+        self.status_label = ttk.Label(footer, textvariable=self.status, wraplength=900)
+        self.status_label.pack(anchor="w", pady=(0, 6))
+
         self.tabs = EditorNotebook(frame)
         self.tabs.pack(fill="both", expand=True)
         self.device_tab = ttk.Frame(self.tabs, padding=12)
@@ -405,18 +418,11 @@ class ConfigEditor:
         self.tabs.add(self.scenario_tab, text="Сценарий")
         self._build_device()
         self._build_scenario()
-
-        footer = ttk.Frame(frame)
-        footer.pack(fill="x", pady=(8, 0))
-        self.status_label = ttk.Label(footer, textvariable=self.status, wraplength=900)
-        self.status_label.pack(anchor="w", pady=(0, 6))
-        ttk.Button(footer, text="Проверить", command=self.validate).pack(side="left")
-        ttk.Button(footer, text="Сохранить для запуска…", command=self.save).pack(
-            side="left", padx=8
-        )
-        ttk.Button(footer, text="Закрыть", command=self.close).pack(side="right")
         self._set_documents()
-        self.load(*paths)
+        try:
+            self.load(*paths, confirm_discard=False)
+        except ConfigurationError as exc:
+            self._error(f"Не удалось открыть выбранную пару. {str(exc).splitlines()[0]}")
         self.window.grab_set()
 
     def _build_device(self):
@@ -635,20 +641,23 @@ class ConfigEditor:
         self.status.set("Конфигурация корректна.")
         return documents
 
-    def _discard_changes(self):
+    def _discard_changes(self, parent=None):
         return self._documents() == self.loaded_documents or messagebox.askyesno(
-            "Несохранённые изменения", "Продолжить без сохранения изменений?", parent=self.window
+            "Несохранённые изменения",
+            "Продолжить без сохранения изменений?",
+            parent=parent or self.window,
         )
 
-    def load(self, device_path, scenario_path):
-        try:
-            device = read_device(device_path)
-            scenario = read_scenario(scenario_path)
-            validate_pair(device, scenario)
-        except ConfigurationError as exc:
-            self._error(f"Не удалось открыть пару: {exc}")
+    def load(self, device_path, scenario_path, *, confirm_discard=True):
+        if Path(".") in (device_path, scenario_path):
+            raise ConfigurationError("Укажите файл устройства и файл сценария.")
+        device = read_device(device_path)
+        scenario = read_scenario(scenario_path)
+        validate_pair(device, scenario)
+        if confirm_discard and not self._discard_changes(self.window.grab_current()):
             return False
         self.paths = device_path, scenario_path
+        self.offered_paths = self.paths
         self.directory = device_path.parent
         self._set_documents(device, scenario)
         self.status.set("Файлы открыты.")
@@ -663,55 +672,32 @@ class ConfigEditor:
             self.tabs.select(self.device_tab)
 
     def open(self):
-        if not self._discard_changes():
-            return
-        device = filedialog.askopenfilename(
-            parent=self.window,
-            title="Открыть устройство JSON",
-            initialdir=self.directory,
-            filetypes=JSON_FILES,
+        device, scenario = self.offered_paths
+        PairDialog(
+            self.window,
+            self.directory,
+            (None if device == Path(".") else device, None if scenario == Path(".") else scenario),
+            self.load,
         )
-        if device:
-            scenario = filedialog.askopenfilename(
-                parent=self.window,
-                title="Открыть сценарий JSON",
-                initialdir=Path(device).parent,
-                filetypes=JSON_FILES,
-            )
-            if scenario:
-                self.load(Path(device), Path(scenario))
 
     def save(self):
         documents = self.validate()
         if documents is None:
             return
-        device = filedialog.asksaveasfilename(
-            parent=self.window,
-            title="Сохранить устройство JSON",
-            initialdir=self.directory,
-            initialfile="device-edited.json",
-            defaultextension=".json",
-            filetypes=JSON_FILES,
+
+        def save_documents(device: Path, scenario: Path) -> bool:
+            save_pair(device, scenario, *documents)
+            self.on_saved(device, scenario)
+            self.window.destroy()
+            return True
+
+        PairDialog(
+            self.window,
+            self.directory,
+            (None, None),
+            save_documents,
+            saving=True,
         )
-        if not device:
-            return
-        scenario = filedialog.asksaveasfilename(
-            parent=self.window,
-            title="Сохранить сценарий JSON",
-            initialdir=Path(device).parent,
-            initialfile="scenario-edited.json",
-            defaultextension=".json",
-            filetypes=JSON_FILES,
-        )
-        if not scenario:
-            return
-        try:
-            save_pair(Path(device), Path(scenario), *documents)
-        except ConfigurationError as exc:
-            self._error(f"Не удалось сохранить пару: {exc}")
-            return
-        self.on_saved(Path(device), Path(scenario))
-        self.window.destroy()
 
     def close(self):
         if self._discard_changes():

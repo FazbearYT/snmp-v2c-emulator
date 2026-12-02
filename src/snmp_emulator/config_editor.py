@@ -78,9 +78,11 @@ def _validate_document(model: type[Model], data: Any, document: DocumentName) ->
                     if rule["type"] == "jump" and float(rule["at"]) > duration:
                         field = ("rules", index, "at")
                         break
-            if error["type"] == "extra_forbidden":
+            if error["type"] == "missing":
+                message = "Обязательное поле отсутствует."
+            elif error["type"] == "extra_forbidden":
                 message = "Поле не поддерживается редактором."
-            if error["type"] == "union_tag_invalid":
+            elif error["type"] == "union_tag_invalid":
                 message = "Тип правила не поддерживается редактором."
             issues.append(EditorIssue(document, field, message))
         raise EditorValidationError(tuple(issues)) from exc
@@ -88,12 +90,28 @@ def _validate_document(model: type[Model], data: Any, document: DocumentName) ->
 
 def read_device(path: str | Path) -> dict[str, Any]:
     data = read_json(path)
+    if (
+        isinstance(data, dict)
+        and {"duration", "update_interval"} <= data.keys()
+        and not {"agent", "metrics"} & data.keys()
+    ):
+        raise ConfigurationError(
+            f"«{Path(path).name}» — файл сценария. Укажите его в поле «Сценарий»."
+        )
     _validate_document(DeviceConfig, data, "device")
     return data
 
 
 def read_scenario(path: str | Path) -> dict[str, Any]:
     data = read_json(path)
+    if (
+        isinstance(data, dict)
+        and {"agent", "metrics"} <= data.keys()
+        and not {"duration", "update_interval"} & data.keys()
+    ):
+        raise ConfigurationError(
+            f"«{Path(path).name}» — файл устройства. Укажите его в поле «Устройство»."
+        )
     _validate_document(ScenarioDocument, data, "scenario")
     return data
 
