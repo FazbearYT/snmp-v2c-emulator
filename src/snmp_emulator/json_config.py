@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import InitErrorDetails
 
 from .config import (
     AgentConfig,
@@ -40,6 +41,10 @@ def json_error_location(field: tuple[str | int, ...], error_type: str) -> tuple[
         if len(field) > 2 and field[2] in ("constant", "jump", "step", "sequence"):
             return *field[:2], *field[3:]
     return field
+
+
+def _value_error(field: tuple[str | int, ...], error: ValueError) -> InitErrorDetails:
+    return {"type": "value_error", "loc": field, "ctx": {"error": error}}
 
 
 class DeviceConfig(BaseModel):
@@ -143,11 +148,7 @@ class ScenarioDocument(BaseModel):
         if len(set(oids)) != len(oids):
             raise ValueError("scenario may contain only one rule per OID")
         late_jumps = [
-            {
-                "type": "value_error",
-                "loc": ("rules", index, "at"),
-                "ctx": {"error": ValueError("jump at must not exceed duration")},
-            }
+            _value_error(("rules", index, "at"), ValueError("jump at must not exceed duration"))
             for index, rule in enumerate(self.rules)
             if isinstance(rule, JumpRule) and rule.at > self.duration
         ]
@@ -160,7 +161,9 @@ def _validate_rule_value(metric: MetricConfig, value: Any, field: tuple[str | in
     try:
         validate_snmp_value(metric.type, value)
     except ValueError as exc:
-        raise ConfigurationBindingError(field, str(exc)) from exc
+        raise ValidationError.from_exception_data(
+            EmulatorConfig.__name__, [_value_error(field, exc)]
+        ) from exc
 
 
 def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorConfig:
@@ -216,8 +219,9 @@ def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorCon
             )
     for index, response in enumerate(scenario.oid_responses):
         if response.oid not in metrics:
-            raise ConfigurationBindingError(
-                ("oid_responses", index, "oid"), f"unknown OID response target: {response.oid}"
+            error = ValueError(f"unknown OID response target: {response.oid}")
+            raise ValidationError.from_exception_data(
+                EmulatorConfig.__name__, [_value_error(("oid_responses", index, "oid"), error)]
             )
     return EmulatorConfig(
         schema_version=1,
