@@ -17,11 +17,13 @@ from pydantic import BaseModel, ValidationError
 
 from .config import ConfigurationError, EmulatorConfig
 from .json_config import (
+    ConfigurationBindingError,
     DeviceConfig,
     ScenarioDocument,
     SequenceRule,
     StepRule,
     bind_config,
+    json_error_location,
     read_json,
 )
 
@@ -38,7 +40,6 @@ ROOT_FIELDS = {
     "metric OIDs must be unique": "metrics",
     "scenario requires rules, unavailability or OID responses": "rules",
     "scenario may contain only one rule per OID": "rules",
-    "jump at must not exceed duration": "rules",
     "OID response configuration may contain only one mode per OID": "oid_responses",
     "unavailability interval must end within scenario duration": "unavailability",
     "unavailability requires constant metric values": "unavailability",
@@ -53,7 +54,9 @@ class EditorIssue:
 
 
 class EditorValidationError(ConfigurationError):
-    def __init__(self, issues: tuple[EditorIssue, ...]) -> None:
+    def __init__(
+        self, issues: tuple[EditorIssue, ...], *, source: str | Path | None = None
+    ) -> None:
         self.issues = issues
         lines = []
         for issue in issues:
@@ -61,31 +64,23 @@ class EditorValidationError(ConfigurationError):
             field = ".".join(str(part) for part in issue.field)
             location = f"{name}, {field}" if field else name
             lines.append(f"{location}: {issue.message}")
+        if source is not None:
+            lines.insert(0, f"Файл: {source}")
         super().__init__("\n".join(lines))
 
 
-def _validate_document(model: type[Model], data: Any, document: DocumentName) -> Model:
+def _validate_document(
+    model: type[Model], data: Any, document: DocumentName, *, source: str | Path | None = None
+) -> Model:
     try:
         return model.model_validate(data)
     except ValidationError as exc:
         issues = []
         for error in exc.errors(include_url=False, include_input=False):
-            field = error["loc"]
+            field = json_error_location(error["loc"], error["type"])
             message = error["msg"].removeprefix("Value error, ")
             if not field and message in ROOT_FIELDS:
                 field = (ROOT_FIELDS[message],)
-            if field == ("agent",) and error["type"] == "value_error":
-                field = ("agent", "host")
-            if field[:1] == ("rules",) and len(field) > 2:
-                field = (*field[:2], *field[3:])
-            if field[:1] == ("rules",) and error["type"].startswith("union_tag_"):
-                field = (*field, "type")
-            if field == ("rules",) and message == "jump at must not exceed duration":
-                duration = float(data["duration"])
-                for index, rule in enumerate(data["rules"]):
-                    if rule["type"] == "jump" and float(rule["at"]) > duration:
-                        field = ("rules", index, "at")
-                        break
             if error["type"] == "missing":
                 message = "Обязательное поле отсутствует."
             elif error["type"] == "extra_forbidden":
@@ -93,7 +88,7 @@ def _validate_document(model: type[Model], data: Any, document: DocumentName) ->
             elif error["type"] == "union_tag_invalid":
                 message = "Тип правила не поддерживается редактором."
             issues.append(EditorIssue(document, field, message))
-        raise EditorValidationError(tuple(issues)) from exc
+        raise EditorValidationError(tuple(issues), source=source) from exc
 
 
 def read_device(path: str | Path) -> dict[str, Any]:
@@ -106,7 +101,7 @@ def read_device(path: str | Path) -> dict[str, Any]:
         raise ConfigurationError(
             f"«{Path(path).name}» — файл сценария. Укажите его в поле «Сценарий»."
         )
-    _validate_document(DeviceConfig, data, "device")
+    _validate_document(DeviceConfig, data, "device", source=path)
     return data
 
 
@@ -120,7 +115,7 @@ def read_scenario(path: str | Path) -> dict[str, Any]:
         raise ConfigurationError(
             f"«{Path(path).name}» — файл устройства. Укажите его в поле «Устройство»."
         )
-    _validate_document(ScenarioDocument, data, "scenario")
+    _validate_document(ScenarioDocument, data, "scenario", source=path)
     return data
 
 
@@ -142,15 +137,10 @@ def _binding_issues(
             bind_config(device, sample)
         except ValueError as exc:
             message = _binding_message(exc)
-            if (
-                message.startswith("unknown scenario OID")
-                or message == "step requires a numeric metric"
-            ):
-                field = "oid"
+            if isinstance(exc, ConfigurationBindingError):
+                field = exc.field[2]
             elif isinstance(rule, StepRule):
-                field = (
-                    "step" if message == "step must move from initial towards limit" else "limit"
-                )
+                field = "limit"
             elif isinstance(rule, SequenceRule):
                 field = "values"
             else:

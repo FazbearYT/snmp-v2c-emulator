@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -328,11 +329,22 @@ class ConfigurationError(ValueError):
     pass
 
 
-def validation_message(error: ValidationError) -> str:
+def validation_message(
+    error: ValidationError,
+    *,
+    field_location: Callable[[tuple[str | int, ...], str], tuple[str | int, ...]] | None = None,
+) -> str:
     messages = []
     for issue in error.errors(include_input=False, include_context=False, include_url=False):
-        location = ".".join(map(str, issue["loc"]))
-        message = issue["msg"]
+        field = issue["loc"]
+        if field_location is not None:
+            field = field_location(field, issue["type"])
+        location = ".".join(map(str, field))
+        message = (
+            "unrecognized configuration type"
+            if issue["type"] == "union_tag_invalid"
+            else issue["msg"]
+        )
         messages.append(f"{location}: {message}" if location else message)
     return "\n".join(messages)
 
@@ -352,6 +364,8 @@ def load_config(path: str | Path) -> EmulatorConfig:
         location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
         raise ConfigurationError(f"invalid YAML: {exc.problem} in {source}{location}") from exc
     except (yaml.YAMLError, RecursionError) as exc:
-        raise ConfigurationError(f"invalid YAML: {exc}") from exc
+        raise ConfigurationError(f"invalid YAML in {source}: {exc}") from exc
     except ValidationError as exc:
-        raise ConfigurationError(validation_message(exc)) from exc
+        raise ConfigurationError(
+            f"invalid YAML configuration in {source}: {validation_message(exc)}"
+        ) from exc

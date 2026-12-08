@@ -152,6 +152,25 @@ def test_window_reports_file_error_and_keeps_responsive(window):
     assert not panel.error.get()
 
 
+def test_window_identifies_invalid_scenario_field_and_runs_after_correction(window, tmp_path):
+    root, panel = window
+    scenario = tmp_path / "custom-scenario.json"
+    original = json.loads((panel._examples / "stable.json").read_text(encoding="utf-8"))
+    scenario.write_text(json.dumps({**original, "custom_label": "sample"}), encoding="utf-8")
+    panel.scenario.set(str(scenario))
+    panel.start()
+    pump_until(root, lambda: bool(panel.error.get()))
+
+    assert str(scenario) in panel.error_label.cget("text")
+    assert "custom_label:" in panel.error_label.cget("text")
+    assert not panel.table.get_children()
+
+    scenario.write_text(json.dumps(original), encoding="utf-8")
+    panel.start()
+    pump_until(root, lambda: bool(panel.table.get_children()))
+    assert not panel.error.get()
+
+
 def test_switch_from_numeric_to_string_metrics_keeps_panel_responsive(window, tmp_path):
     root, panel = window
     panel.start()

@@ -140,6 +140,7 @@ def test_open_rejects_unrecognized_data_without_changing_file(tmp_path: Path) ->
 
     with pytest.raises(EditorValidationError, match="не поддерживается") as exc:
         read_scenario(path)
+    assert str(path) in str(exc.value)
 
     assert exc.value.issues[0].field == ("rules", 0, "future_option")
     assert path.read_bytes() == original
