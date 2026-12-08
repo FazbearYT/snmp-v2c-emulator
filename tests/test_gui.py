@@ -11,6 +11,7 @@ import pytest
 from installed_smoke import reserve_udp_port
 
 tk = pytest.importorskip("tkinter")
+ttk = pytest.importorskip("tkinter.ttk")
 
 from snmp_emulator.application import build_store  # noqa: E402
 from snmp_emulator.gui import PROFILES, EmulatorPanel  # noqa: E402
@@ -90,6 +91,51 @@ def test_window_controls_real_application(window):
     pump_until(root, lambda: panel.controller.snapshot().state == "running")
     panel.close()
     pump_until(root, lambda: not panel.controller.active)
+
+
+def test_compact_panel_scrolls_to_chart_and_keeps_table_scrolling_separate(window, tmp_path):
+    root, panel = window
+    root.geometry("850x650+0+0")
+    root.deiconify()
+    root.update()
+    panel._show_report(
+        PanelSnapshot(report_path=tmp_path / "report.json", report_outcome="completed")
+    )
+    panel.error.set("\n".join(f"Ошибка в строке {row}" for row in range(24)))
+    root.update_idletasks()
+    canvas = panel.content_canvas
+
+    assert panel.content_scrollbar.winfo_ismapped()
+    assert canvas.yview()[0] == 0
+    for row in range(20):
+        panel.table.insert("", "end", values=(f"Показатель {row}", row))
+    panel.table.event_generate("<MouseWheel>", delta=-120)
+    table_scrollbar = next(
+        widget
+        for widget in panel.table.master.winfo_children()
+        if isinstance(widget, ttk.Scrollbar)
+    )
+    table_scrollbar.event_generate("<MouseWheel>", delta=-120)
+    panel.metric_picker.event_generate("<MouseWheel>", delta=-120)
+    assert canvas.yview()[0] == 0
+    panel.error_label.event_generate("<MouseWheel>", delta=-120)
+    assert canvas.yview()[0] > 0
+
+    canvas.yview_moveto(0)
+    panel.metric_picker.event_generate("<FocusIn>")
+    root.update_idletasks()
+    assert canvas.yview()[0] > 0
+    canvas.yview_moveto(1)
+    root.update_idletasks()
+    caption_bottom = panel.chart_caption.winfo_rooty() + panel.chart_caption.winfo_height()
+    assert caption_bottom <= canvas.winfo_rooty() + canvas.winfo_height()
+
+    panel.error.set("")
+    panel._show_report(PanelSnapshot())
+    root.geometry("1060x900")
+    root.update()
+    assert canvas.yview() == (0.0, 1.0)
+    assert not panel.content_scrollbar.winfo_ismapped()
 
 
 def test_window_reports_file_error_and_keeps_responsive(window):

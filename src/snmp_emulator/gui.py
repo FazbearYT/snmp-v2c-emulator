@@ -49,6 +49,8 @@ REPORT_OUTCOMES = {
 }
 SNMP_AVAILABLE_STATES = ("running", "completed", "unavailable")
 INITIAL_DETAILS = "Адрес и порт будут прочитаны из устройства"
+PANEL_BACKGROUND = "#edf2f7"
+PANEL_PADDING = 18
 STATUS_COLORS = {
     "running": "#16664a",
     "unavailable": "#8f480e",
@@ -65,6 +67,7 @@ class EmulatorPanel:
         self.editor: ConfigEditor | None = None
         self._closing = False
         self._stopping = False
+        self._layout_id: str | None = None
         self._history: deque[tuple[float, dict[str, int]]] = deque(maxlen=600)
         self._numeric_names: list[str] = []
         self._examples = examples_directory()
@@ -86,13 +89,17 @@ class EmulatorPanel:
     def _build(self) -> None:
         root = self.root
         root.title("SNMP · Панель эмулятора")
-        root.geometry("1060x690")
-        root.minsize(850, 650)
-        root.configure(background="#edf2f7")
+        width = min(1060, max(760, root.winfo_screenwidth() - 48))
+        height = min(690, max(420, root.winfo_screenheight() - 96))
+        root.geometry(f"{width}x{height}")
+        root.minsize(760, 420)
+        root.configure(background=PANEL_BACKGROUND)
         style = ttk.Style(root)
         style.theme_use("clam")
-        style.configure("TFrame", background="#edf2f7")
-        style.configure("TLabel", background="#edf2f7", foreground="#24354b", font=("Segoe UI", 10))
+        style.configure("TFrame", background=PANEL_BACKGROUND)
+        style.configure(
+            "TLabel", background=PANEL_BACKGROUND, foreground="#24354b", font=("Segoe UI", 10)
+        )
         style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
         style.configure("Status.TLabel", font=("Segoe UI", 13, "bold"))
         style.configure("Error.TLabel", foreground="#a32727")
@@ -103,7 +110,7 @@ class EmulatorPanel:
             background=[("disabled", "#d9e3ed"), ("pressed", "#124b82"), ("active", "#1a6bb9")],
             foreground=[("disabled", "#53657c")],
         )
-        style.configure("TRadiobutton", background="#edf2f7", foreground="#24354b")
+        style.configure("TRadiobutton", background=PANEL_BACKGROUND, foreground="#24354b")
         style.configure("Treeview", rowheight=28, font=("Segoe UI", 10), foreground="#24354b")
         style.configure(
             "Treeview.Heading",
@@ -111,8 +118,28 @@ class EmulatorPanel:
             foreground="#24354b",
             font=("Segoe UI", 10, "bold"),
         )
-        frame = ttk.Frame(root, padding=18)
-        frame.pack(fill="both", expand=True)
+        viewport = ttk.Frame(root)
+        viewport.pack(fill="both", expand=True)
+        viewport.columnconfigure(0, weight=1)
+        viewport.rowconfigure(0, weight=1)
+        self.content_canvas = tk.Canvas(
+            viewport, background=PANEL_BACKGROUND, highlightthickness=0, takefocus=True
+        )
+        self.content_canvas.grid(row=0, column=0, sticky="nsew")
+        self.content_scrollbar = ttk.Scrollbar(viewport, command=self.content_canvas.yview)
+        self.content_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.content_scrollbar.grid_remove()
+        self.content_canvas.configure(yscrollcommand=self._update_content_scrollbar)
+        self.content = frame = ttk.Frame(self.content_canvas, padding=PANEL_PADDING)
+        self.content_item = self.content_canvas.create_window(0, 0, window=frame, anchor="nw")
+        self.content_canvas.bind("<Configure>", self._resize_viewport)
+        frame.bind("<Configure>", self._schedule_content_resize)
+        root.bind("<MouseWheel>", self._scroll_content)
+        root.bind("<Button-4>", self._scroll_content)
+        root.bind("<Button-5>", self._scroll_content)
+        root.bind("<FocusIn>", self._show_focused_control)
+        for key, direction in (("<Prior>", -1), ("<Next>", 1)):
+            self.content_canvas.bind(key, lambda _, step=direction: self._scroll_content_page(step))
         frame.columnconfigure(1, weight=1)
         frame.rowconfigure(8, weight=3, minsize=95)
         frame.rowconfigure(10, weight=2, minsize=90)
@@ -193,11 +220,10 @@ class EmulatorPanel:
         self.error_label.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 8))
         self.error_label.grid_remove()
         self.error.trace_add("write", self._show_error)
-        frame.bind("<Configure>", self._wrap_labels)
         table_frame = ttk.Frame(frame)
         table_frame.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
         self.table = ttk.Treeview(
-            table_frame, columns=("name", "value", "type", "oid"), show="headings", height=5
+            table_frame, columns=("name", "value", "type", "oid"), show="headings", height=4
         )
         for name, title, width in (
             ("name", "Показатель", 230),
@@ -219,12 +245,15 @@ class EmulatorPanel:
         )
         self.metric_picker.pack(side="left")
         self.metric_picker.bind("<<ComboboxSelected>>", lambda _: self._draw_chart())
-        self.chart = tk.Canvas(frame, background="white", height=126, highlightthickness=0)
+        self.chart = tk.Canvas(frame, background="white", height=110, highlightthickness=0)
         self.chart.grid(row=10, column=0, columnspan=3, sticky="nsew")
         self.chart.bind("<Configure>", lambda _: self._draw_chart())
-        ttk.Label(frame, text="График: последние 60 секунд · время от запуска, с").grid(
-            row=11, column=0, columnspan=3, sticky="w", pady=(6, 0)
+        self.chart_caption = ttk.Label(
+            frame, text="График: последние 60 секунд · время от запуска, с"
         )
+        self.chart_caption.grid(row=11, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        for widget in (self.files_frame, actions, self.details_label, self.error_label):
+            widget.bind("<Configure>", self._schedule_content_resize)
 
     def _change_mode(self) -> None:
         if self.mode.get() == "preset":
@@ -233,6 +262,7 @@ class EmulatorPanel:
         else:
             self.preset_frame.grid_remove()
             self.files_frame.grid()
+        self._schedule_content_resize()
 
     def selected_paths(self) -> tuple[Path, Path]:
         if self.mode.get() == "preset":
@@ -344,27 +374,87 @@ class EmulatorPanel:
     def _cancel_refresh(self, event: tk.Event) -> None:
         if event.widget is self.root:
             self.root.after_cancel(self._refresh_id)
+            if self._layout_id is not None:
+                self.root.after_cancel(self._layout_id)
 
     def _show_error(self, *_args: str) -> None:
         if self.error.get():
             self.error_label.grid()
         else:
             self.error_label.grid_remove()
+        self._schedule_content_resize()
 
-    def _wrap_labels(self, event: tk.Event) -> None:
-        width = max(1, event.width - 36)
+    def _resize_viewport(self, event: tk.Event) -> None:
+        wraplength = max(1, event.width - 2 * PANEL_PADDING)
         for label in (self.status_label, self.details_label, self.error_label):
-            label.configure(wraplength=width)
+            label.configure(wraplength=wraplength)
+        self._schedule_content_resize()
+
+    def _schedule_content_resize(self, *_args: str | tk.Event) -> None:
+        if self._layout_id is None:
+            self._layout_id = self.root.after_idle(self._resize_content)
+
+    def _resize_content(self) -> None:
+        self._layout_id = None
+        canvas = self.content_canvas
+        width = canvas.winfo_width()
+        height = max(canvas.winfo_height(), self.content.winfo_reqheight())
+        canvas.itemconfigure(self.content_item, width=width, height=height)
+        canvas.configure(scrollregion=(0, 0, width, height))
+
+    def _update_content_scrollbar(self, first: str, last: str) -> None:
+        self.content_scrollbar.set(first, last)
+        if float(first) == 0 and float(last) == 1:
+            self.content_scrollbar.grid_remove()
+        else:
+            self.content_scrollbar.grid()
+
+    def _scroll_content(self, event: tk.Event) -> str | None:
+        if isinstance(
+            event.widget, (ttk.Treeview, ttk.Combobox, ttk.Scrollbar)
+        ) or self.content_canvas.yview() == (0.0, 1.0):
+            return None
+        if event.num in (4, 5):
+            units = -1 if event.num == 4 else 1
+        elif event.delta:
+            units = max(1, abs(event.delta) // 120)
+            units = -units if event.delta > 0 else units
+        else:
+            return None
+        self.content_canvas.yview_scroll(units, "units")
+        return "break"
+
+    def _scroll_content_page(self, units: int) -> str:
+        self.content_canvas.yview_scroll(units, "pages")
+        return "break"
+
+    def _show_focused_control(self, event: tk.Event) -> None:
+        widget = event.widget
+        if not str(widget).startswith(f"{self.content}."):
+            return
+        canvas = self.content_canvas
+        top = widget.winfo_rooty() - canvas.winfo_rooty()
+        bottom = top + widget.winfo_height()
+        height = canvas.winfo_height()
+        if top < 0:
+            canvas.yview_moveto(canvas.canvasy(top) / self.content.winfo_height())
+        elif bottom > height:
+            canvas.yview_moveto(canvas.canvasy(bottom - height) / self.content.winfo_height())
 
     def _show_report(self, snapshot: PanelSnapshot) -> None:
-        if snapshot.report_path is None:
+        if snapshot.report_path is not None:
+            path = str(snapshot.report_path)
+            status = f"Отчёт сохранён · {REPORT_OUTCOMES[snapshot.report_outcome]}"
+            if self.report_path.get() != path or self.report_status.get() != status:
+                self.report_frame.grid()
+                self.report_status.set(status)
+                self.report_path.set(path)
+                self._schedule_content_resize()
+        elif self.report_path.get():
+            self.report_frame.grid_remove()
             self.report_status.set("")
             self.report_path.set("")
-            self.report_frame.grid_remove()
-            return
-        self.report_status.set(f"Отчёт сохранён · {REPORT_OUTCOMES[snapshot.report_outcome]}")
-        self.report_path.set(str(snapshot.report_path))
-        self.report_frame.grid()
+            self._schedule_content_resize()
 
     def open_report_folder(self) -> None:
         path = self.controller.snapshot().report_path
