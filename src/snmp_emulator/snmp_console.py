@@ -51,20 +51,23 @@ class Request:
 
 
 def parse_request(text: str, metrics: tuple[Metric, ...]) -> Request:
-    parts = text.split()
+    parts = text.strip().split(maxsplit=1)
     if not parts:
         raise ValueError("Введите команду или выберите шаблон")
     operation = ALIASES.get(parts[0].upper(), parts[0].upper())
     if operation not in COMMANDS:
         raise ValueError("Доступные команды: GET, GETNEXT, WALK, GETBULK")
-    if len(parts) not in ((2, 3) if operation == "GETBULK" else (2,)):
+    if len(parts) != 2:
+        raise ValueError(COMMANDS[operation])
+    arguments = parts[1].split() if operation == "GETBULK" else [parts[1]]
+    if len(arguments) > 2:
         raise ValueError(COMMANDS[operation])
     names = {metric.name: str(metric.oid) for metric in metrics}
-    oid = str(ObjectIdentifier.parse(names.get(parts[1], parts[1])))
+    oid = str(ObjectIdentifier.parse(names.get(arguments[0], arguments[0])))
     repetitions = 5
-    if len(parts) == 3:
+    if len(arguments) == 2:
         try:
-            repetitions = int(parts[2])
+            repetitions = int(arguments[1])
         except ValueError as exc:
             raise ValueError("Количество GETBULK должно быть целым числом от 1 до 50") from exc
         if not 1 <= repetitions <= 50:
@@ -85,8 +88,8 @@ def subtree_root(metrics: tuple[Metric, ...]) -> str:
 
 
 def suggestions(text: str, metrics: tuple[Metric, ...]) -> list[tuple[str, str]]:
-    parts = text.split()
-    if len(parts) < 2 and not text.endswith(" "):
+    parts = text.split(maxsplit=1)
+    if len(parts) < 2 and (not text or not text[-1].isspace()):
         prefix = text.upper()
         return [
             (command, command if command in LOCAL_COMMANDS else command + " ")
@@ -94,9 +97,11 @@ def suggestions(text: str, metrics: tuple[Metric, ...]) -> list[tuple[str, str]]
             if command.startswith(prefix)
         ]
     operation = ALIASES.get(parts[0].upper(), parts[0].upper()) if parts else ""
-    if operation not in COMMANDS or len(parts) > 2:
+    if operation not in COMMANDS:
         return []
-    token = parts[1] if len(parts) == 2 else ""
+    token = parts[1].rstrip() if len(parts) == 2 else ""
+    if operation == "GETBULK" and len(token.split()) > 1:
+        return []
     candidates = [(metric.name, str(metric.oid)) for metric in metrics]
     if operation != "GET":
         candidates.insert(0, ("Ветка устройства", subtree_root(metrics)))

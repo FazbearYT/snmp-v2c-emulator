@@ -310,3 +310,39 @@ def test_save_confirms_replacing_both_files_together(window, tmp_path, monkeypat
     assert panel.selected_paths() == (device, scenario)
     assert len(prompts) == 2
     assert all(str(device) in message and str(scenario) in message for message in prompts)
+
+
+def test_scenario_fields_remain_reachable_with_errors_in_small_window(window):
+    root, panel = window
+    panel.mode.set("preset")
+    panel._change_mode()
+    panel.profile.set("device · 5 метрик · Скачок температуры")
+    panel.editor_button.invoke()
+    editor = panel.editor
+    editor.window.transient("")
+    editor.window.deiconify()
+    editor.window.geometry("800x670")
+    editor.times.variables["duration"].set("-1")
+    editor.times.variables["update_interval"].set("0")
+    editor.outage_enabled.set(True)
+    editor._show_outage()
+    editor.outage.variables["at"].set("-1")
+    editor.outage.variables["duration"].set("0")
+    jump_index = next(index for index, row in enumerate(editor.rules.rows) if row["type"] == "jump")
+    editor.rules.select(jump_index)
+    editor.rules.fields.variables["oid"].set("bad")
+    editor.rules.fields.variables["at"].set("-1")
+    click(editor.window, "Проверить")
+    root.update()
+
+    viewport = editor.rules.field_canvas
+    value = editor.rules.fields.controls["value"]
+    assert viewport.yview()[1] < 1
+    value.event_generate("<FocusIn>")
+    root.update()
+
+    assert viewport.yview()[0] > 0
+    assert value.winfo_rooty() >= viewport.winfo_rooty()
+    assert value.winfo_rooty() + value.winfo_height() <= (
+        viewport.winfo_rooty() + viewport.winfo_height()
+    )

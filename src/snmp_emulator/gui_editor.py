@@ -24,6 +24,7 @@ RULE_FIELDS = {
     "step": ("step", "limit"),
     "sequence": ("values",),
 }
+FIELD_SCROLL_PIXELS = 16
 
 
 def number(value, convert):
@@ -176,8 +177,29 @@ class RowsForm(ttk.Frame):
         self.remove_button = ttk.Button(toolbar, text="Удалить", command=self.remove)
         self.remove_button.pack(side="left", padx=(6, 0))
 
-        self.fields = Fields(self, side_by_side="mode" in defaults)
-        self.fields.grid(row=0, column=1, sticky="new")
+        field_viewport = ttk.Frame(self)
+        field_viewport.grid(row=0, column=1, sticky="nsew")
+        self.field_canvas = tk.Canvas(
+            field_viewport,
+            height=1,
+            width=1,
+            background=ttk.Style(self).lookup("TFrame", "background"),
+            highlightthickness=0,
+            yscrollincrement=FIELD_SCROLL_PIXELS,
+            takefocus=False,
+        )
+        field_scrollbar = ttk.Scrollbar(field_viewport, command=self.field_canvas.yview)
+        field_scrollbar.pack(side="right", fill="y")
+        self.field_canvas.pack(side="left", fill="both", expand=True)
+        self.field_canvas.configure(yscrollcommand=field_scrollbar.set)
+        field_body = ttk.Frame(self.field_canvas)
+        self.field_body_item = self.field_canvas.create_window(0, 0, window=field_body, anchor="nw")
+        field_body.columnconfigure(0, weight=1)
+        self.field_canvas.bind("<Configure>", self._resize_viewport)
+        field_body.bind("<Configure>", self._resize_fields)
+
+        self.fields = Fields(field_body, side_by_side="mode" in defaults)
+        self.fields.grid(row=0, column=0, sticky="new")
         for name, title, choices in fields:
             variable = self.fields.add(
                 name,
@@ -195,6 +217,10 @@ class RowsForm(ttk.Frame):
                 self.traces[name] = variable.trace_add(
                     "write", lambda *_, key=name: self._edit(key)
                 )
+            self.fields.controls[name].bind("<FocusIn>", self._show_focused_field)
+        self._bind_field_scroll(self.field_canvas, field_body, self.fields)
+        for field in self.fields.rows.values():
+            self._bind_field_scroll(field, *field.winfo_children())
         self.error_label = ttk.Label(self, style="Error.TLabel", wraplength=700)
         self.error_label.grid(row=1, column=0, columnspan=2, sticky="w")
         self.set_rows([])
@@ -203,6 +229,38 @@ class RowsForm(ttk.Frame):
         for key, trace in self.traces.items():
             self.fields.variables[key].trace_remove("write", trace)
         super().destroy()
+
+    def _resize_viewport(self, event: tk.Event) -> None:
+        self.field_canvas.itemconfigure(self.field_body_item, width=event.width)
+
+    def _resize_fields(self, event: tk.Event) -> None:
+        self.field_canvas.configure(scrollregion=(0, 0, event.width, event.height))
+
+    def _bind_field_scroll(self, *widgets: tk.Misc) -> None:
+        for widget in widgets:
+            widget.bind("<MouseWheel>", self._scroll_fields)
+            widget.bind("<Button-4>", lambda _event: self._scroll_field_units(-1))
+            widget.bind("<Button-5>", lambda _event: self._scroll_field_units(1))
+
+    def _scroll_fields(self, event: tk.Event) -> str:
+        units = max(1, abs(event.delta) // 120)
+        return self._scroll_field_units(-units if event.delta > 0 else units)
+
+    def _scroll_field_units(self, units: int) -> str:
+        self.field_canvas.yview_scroll(units, "units")
+        return "break"
+
+    def _show_focused_field(self, event: tk.Event) -> None:
+        field = event.widget.master
+        top = field.winfo_rooty() - self.field_canvas.winfo_rooty()
+        bottom = top + field.winfo_height()
+        viewport_height = self.field_canvas.winfo_height()
+        if top < 0:
+            self._scroll_field_units(top // FIELD_SCROLL_PIXELS)
+        elif bottom > viewport_height:
+            self._scroll_field_units(
+                (bottom - viewport_height + FIELD_SCROLL_PIXELS - 1) // FIELD_SCROLL_PIXELS
+            )
 
     def set_rows(self, rows, index=0):
         self.current = None
@@ -260,6 +318,7 @@ class RowsForm(ttk.Frame):
             self.fields.variables["values"].set(f"Значения… ({len(row.get('values', []))})")
         self.current = index
         self._show_rule_fields()
+        self.field_canvas.yview_moveto(0)
         if index is not None:
             self.fields.grid()
             for key, message in self.row_errors.get(index, {}).items():
@@ -699,6 +758,12 @@ class ConfigEditor:
             saving=True,
         )
 
-    def close(self):
-        if self._discard_changes():
-            self.window.destroy()
+    def close(self) -> bool:
+        current_dialog = self.window.grab_current()
+        if current_dialog is not None and current_dialog != self.window:
+            current_dialog.lift()
+            return False
+        if not self._discard_changes():
+            return False
+        self.window.destroy()
+        return True

@@ -248,10 +248,18 @@ class SnmpConsoleWindow:
         session_changed = snapshot.session != self.snapshot.session
         if session_changed:
             self._event(f"Сеанс {snapshot.session} · {snapshot.profile}")
+        recovered = (
+            not session_changed
+            and self.snapshot.state == "unavailable"
+            and snapshot.state in ("running", "completed")
+        )
+        if recovered:
+            self._event("Доступ к устройству восстановлен")
         if session_changed or snapshot.state != self.snapshot.state:
             message = {
                 "starting": "Загрузка конфигурации и запуск",
-                "running": f"Эмулятор запущен · UDP {snapshot.address}",
+                "running": "" if recovered else f"Эмулятор запущен · UDP {snapshot.address}",
+                "unavailable": "Устройство временно недоступно · SNMP-ответы подавлены",
                 "completed": "Сценарий завершён · последние значения доступны по SNMP",
                 "stopped": "Эмулятор остановлен · UDP-порт освобождён",
                 "error": f"Ошибка эмулятора: {snapshot.error}",
@@ -263,11 +271,13 @@ class SnmpConsoleWindow:
         ]
         self.snapshot = snapshot
         self.ready = ready
-        self.target.set(
-            f"Сеанс {snapshot.session} · SNMP v2c · UDP {snapshot.address}"
-            if ready
-            else "Эмулятор остановлен. Запустите его в главном окне."
-        )
+        if ready:
+            target = f"Сеанс {snapshot.session} · SNMP v2c · UDP {snapshot.address}"
+            if snapshot.state == "unavailable":
+                target += " · Устройство недоступно"
+        else:
+            target = "Эмулятор остановлен. Запустите его в главном окне."
+        self.target.set(target)
         self._update_run_button()
         self.cancel_button.configure(state="normal" if self.client.active else "disabled")
         if changed:

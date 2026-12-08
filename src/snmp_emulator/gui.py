@@ -47,6 +47,14 @@ REPORT_OUTCOMES = {
     "stopped_early": "Сценарий остановлен досрочно",
     "failed": "Прогон завершился ошибкой",
 }
+SNMP_AVAILABLE_STATES = ("running", "completed", "unavailable")
+INITIAL_DETAILS = "Адрес и порт будут прочитаны из устройства"
+STATUS_COLORS = {
+    "running": "#16664a",
+    "unavailable": "#8f480e",
+    "completed": "#16664a",
+    "error": "#a32727",
+}
 
 
 class EmulatorPanel:
@@ -65,7 +73,7 @@ class EmulatorPanel:
         self.device = tk.StringVar(value=str(self._examples / "device.json"))
         self.scenario = tk.StringVar(value=str(self._examples / "stable.json"))
         self.status = tk.StringVar(value=STATES["idle"])
-        self.details = tk.StringVar(value="Адрес и порт будут прочитаны из устройства")
+        self.details = tk.StringVar(value=INITIAL_DETAILS)
         self.error = tk.StringVar()
         self.report_status = tk.StringVar()
         self.report_path = tk.StringVar()
@@ -77,8 +85,8 @@ class EmulatorPanel:
     def _build(self) -> None:
         root = self.root
         root.title("SNMP · Панель эмулятора")
-        root.geometry("1060x780")
-        root.minsize(850, 680)
+        root.geometry("1060x690")
+        root.minsize(850, 560)
         root.configure(background="#edf2f7")
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -87,22 +95,31 @@ class EmulatorPanel:
         style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
         style.configure("Status.TLabel", font=("Segoe UI", 13, "bold"))
         style.configure("Error.TLabel", foreground="#a32727")
-        style.configure("TButton", padding=(14, 8), font=("Segoe UI", 10))
-        style.configure("Treeview", rowheight=30, font=("Segoe UI", 10))
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
-        frame = ttk.Frame(root, padding=24)
+        style.configure("TButton", padding=(12, 6), font=("Segoe UI", 10))
+        style.configure("Accent.TButton", background="#175ea1", foreground="#ffffff")
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", "#d9e3ed"), ("pressed", "#124b82"), ("active", "#1a6bb9")],
+            foreground=[("disabled", "#53657c")],
+        )
+        style.configure("TRadiobutton", background="#edf2f7", foreground="#24354b")
+        style.configure("Treeview", rowheight=28, font=("Segoe UI", 10), foreground="#24354b")
+        style.configure(
+            "Treeview.Heading",
+            background="#dce6f0",
+            foreground="#24354b",
+            font=("Segoe UI", 10, "bold"),
+        )
+        frame = ttk.Frame(root, padding=18)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(8, weight=1)
-        frame.rowconfigure(10, weight=1)
+        frame.rowconfigure(8, weight=3, minsize=95)
+        frame.rowconfigure(10, weight=2, minsize=90)
         ttk.Label(frame, text="Эмулятор SNMP", style="Title.TLabel").grid(
             row=0, column=0, columnspan=3, sticky="w"
         )
-        ttk.Label(
-            frame, text="Выберите пример, запустите устройство и наблюдайте за показателями."
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 18))
         modes = ttk.Frame(frame)
-        modes.grid(row=2, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        modes.grid(row=2, column=0, columnspan=3, sticky="w", pady=(12, 6))
         self._inputs: list[ttk.Widget] = []
         for value, label in (("preset", "Готовый пример"), ("custom", "Свои JSON-файлы")):
             button = ttk.Radiobutton(
@@ -138,25 +155,28 @@ class EmulatorPanel:
             self._inputs.extend((entry, button))
         self._change_mode()
         actions = ttk.Frame(frame)
-        actions.grid(row=5, column=0, columnspan=3, sticky="ew", pady=16)
+        actions.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(12, 8))
         actions.columnconfigure(4, weight=1)
-        self.start_button = ttk.Button(actions, text="Запустить", command=self.start)
+        self.start_button = ttk.Button(
+            actions, text="Запустить", command=self.start, style="Accent.TButton"
+        )
         self.start_button.grid(row=0, column=0)
         self.stop_button = ttk.Button(
             actions, text="Остановить", command=self.stop, state="disabled"
         )
-        self.stop_button.grid(row=0, column=1, padx=8)
-        ttk.Button(actions, text="SNMP-запросы…", command=self.open_console).grid(row=0, column=2)
+        self.stop_button.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Button(actions, text="SNMP-запросы…", command=self.open_console).grid(
+            row=0, column=2, sticky="w", padx=(16, 0)
+        )
         self.editor_button = ttk.Button(
             actions, text="Редактор конфигураций…", command=self.open_editor
         )
-        self.editor_button.grid(row=0, column=3, padx=(8, 0))
+        self.editor_button.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self._inputs.append(self.editor_button)
-        ttk.Label(actions, textvariable=self.status, style="Status.TLabel", wraplength=740).grid(
-            row=1, column=0, columnspan=5, sticky="w", pady=(8, 0)
-        )
+        self.status_label = ttk.Label(actions, textvariable=self.status, style="Status.TLabel")
+        self.status_label.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
         self.report_frame = ttk.Frame(actions)
-        self.report_frame.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
+        self.report_frame.grid(row=3, column=0, columnspan=5, sticky="ew", pady=(8, 0))
         self.report_frame.columnconfigure(0, weight=1)
         ttk.Label(self.report_frame, textvariable=self.report_status).grid(row=0, sticky="w")
         ttk.Entry(self.report_frame, textvariable=self.report_path, state="readonly").grid(
@@ -166,12 +186,15 @@ class EmulatorPanel:
             row=1, column=1, padx=(8, 0)
         )
         self.report_frame.grid_remove()
-        ttk.Label(frame, textvariable=self.details).grid(row=6, column=0, columnspan=3, sticky="w")
-        ttk.Label(frame, textvariable=self.error, style="Error.TLabel", wraplength=940).grid(
-            row=7, column=0, columnspan=3, sticky="w", pady=(4, 8)
-        )
+        self.details_label = ttk.Label(frame, textvariable=self.details)
+        self.details_label.grid(row=6, column=0, columnspan=3, sticky="ew")
+        self.error_label = ttk.Label(frame, textvariable=self.error, style="Error.TLabel")
+        self.error_label.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 8))
+        self.error_label.grid_remove()
+        self.error.trace_add("write", self._show_error)
+        frame.bind("<Configure>", self._wrap_labels)
         table_frame = ttk.Frame(frame)
-        table_frame.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        table_frame.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
         self.table = ttk.Treeview(
             table_frame, columns=("name", "value", "type", "oid"), show="headings", height=5
         )
@@ -188,14 +211,14 @@ class EmulatorPanel:
         scrollbar.pack(side="right", fill="y")
         self.table.pack(fill="both", expand=True)
         chart_header = ttk.Frame(frame)
-        chart_header.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(16, 6))
+        chart_header.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(10, 6))
         ttk.Label(chart_header, text="Изменение показателя").pack(side="left", padx=(0, 12))
         self.metric_picker = ttk.Combobox(
-            chart_header, textvariable=self.selected_metric, state="readonly"
+            chart_header, textvariable=self.selected_metric, state="readonly", width=33
         )
         self.metric_picker.pack(side="left")
         self.metric_picker.bind("<<ComboboxSelected>>", lambda _: self._draw_chart())
-        self.chart = tk.Canvas(frame, background="white", height=170, highlightthickness=0)
+        self.chart = tk.Canvas(frame, background="white", height=126, highlightthickness=0)
         self.chart.grid(row=10, column=0, columnspan=3, sticky="nsew")
         self.chart.bind("<Configure>", lambda _: self._draw_chart())
         ttk.Label(frame, text="График: последние 60 секунд · время от запуска, с").grid(
@@ -237,8 +260,14 @@ class EmulatorPanel:
             self._stopping = False
             self._history.clear()
             self._numeric_names.clear()
+            self.metric_picker.configure(values=())
+            self.selected_metric.set("")
             self.table.delete(*self.table.get_children())
+            self.status.set(STATES["starting"])
+            self.details.set(INITIAL_DETAILS)
             self.error.set("")
+            self._show_report(PanelSnapshot())
+            self._draw_chart()
             self._set_active(True)
 
     def _set_active(self, active: bool) -> None:
@@ -262,6 +291,12 @@ class EmulatorPanel:
             self.stop_button.configure(state="disabled")
 
     def close(self) -> None:
+        if (
+            self.editor is not None
+            and self.editor.window.winfo_exists()
+            and not self.editor.close()
+        ):
+            return
         self._closing = True
         self.controller.stop()
         if self.console is not None:
@@ -284,22 +319,42 @@ class EmulatorPanel:
                     snapshot,
                     self.controller.active
                     and not self._stopping
-                    and snapshot.state in ("running", "completed", "unavailable"),
+                    and snapshot.state in SNMP_AVAILABLE_STATES,
                 )
-            self.status.set(
+            status = (
                 "Остановка…"
                 if self._stopping and self.controller.active
                 else STATES[snapshot.state]
             )
-            self.error.set(snapshot.error)
+            if self.status.get() != status:
+                self.status.set(status)
+            color = STATUS_COLORS.get(snapshot.state, "#24354b")
+            style = ttk.Style(self.root)
+            if style.lookup("Status.TLabel", "foreground") != color:
+                style.configure("Status.TLabel", foreground=color)
+            if self.error.get() != snapshot.error:
+                self.error.set(snapshot.error)
             self._show_report(snapshot)
             self._set_active(self.controller.active)
             if snapshot.metrics:
                 self._show_metrics(snapshot)
         self.root.after(100, self._refresh)
 
+    def _show_error(self, *_args: str) -> None:
+        if self.error.get():
+            self.error_label.grid()
+        else:
+            self.error_label.grid_remove()
+
+    def _wrap_labels(self, event: tk.Event) -> None:
+        width = max(1, event.width - 36)
+        for label in (self.status_label, self.details_label, self.error_label):
+            label.configure(wraplength=width)
+
     def _show_report(self, snapshot: PanelSnapshot) -> None:
         if snapshot.report_path is None:
+            self.report_status.set("")
+            self.report_path.set("")
             self.report_frame.grid_remove()
             return
         self.report_status.set(f"Отчёт сохранён · {REPORT_OUTCOMES[snapshot.report_outcome]}")
@@ -328,7 +383,7 @@ class EmulatorPanel:
             snapshot,
             self.controller.active
             and not self._stopping
-            and snapshot.state in ("running", "completed"),
+            and snapshot.state in SNMP_AVAILABLE_STATES,
         )
         self.console.show()
 
@@ -352,9 +407,12 @@ class EmulatorPanel:
             if snapshot.duration is not None
             else ""
         )
+        uptime_label = (
+            "время работы" if snapshot.state in ("stopped", "error") else "эмулятор работает"
+        )
         self.details.set(
             f"UDP {snapshot.address} · community: {snapshot.community} · "
-            f"{scenario_time}эмулятор работает: {snapshot.elapsed:.1f} с"
+            f"{scenario_time}{uptime_label}: {snapshot.elapsed:.1f} с"
         )
         numeric = {}
         for metric in snapshot.metrics:
@@ -384,11 +442,16 @@ class EmulatorPanel:
         canvas.delete("all")
         index = self.metric_picker.current()
         if index < 0 or not self._history:
+            message = (
+                "В конфигурации нет числовых показателей"
+                if self._history
+                else "Запустите пример с числовыми показателями"
+            )
             canvas.create_text(
                 24,
                 24,
                 anchor="nw",
-                text="Запустите пример с числовыми показателями",
+                text=message,
                 fill="#53657c",
             )
             return
@@ -404,12 +467,14 @@ class EmulatorPanel:
         for value, y in ((high, top), (low, bottom)):
             canvas.create_text(left - 8, y, anchor="e", text=str(value), fill="#53657c")
         canvas.create_text(left, bottom + 15, text=f"{first:.1f}", fill="#53657c")
-        canvas.create_text(right, bottom + 15, text=f"{last:.1f}", fill="#53657c")
+        if last > first:
+            canvas.create_text(right, bottom + 15, text=f"{last:.1f}", fill="#53657c")
         points = []
         for elapsed, value in samples:
             points.extend(
                 (
-                    left + (elapsed - first) / max(last - first, 1) * (right - left),
+                    left
+                    + ((elapsed - first) / (last - first) if last > first else 0) * (right - left),
                     bottom - (value - low) / (high - low) * (bottom - top),
                 )
             )

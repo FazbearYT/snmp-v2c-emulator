@@ -137,6 +137,7 @@ class PanelController:
     async def _observe(self, application: EmulatorApplication) -> None:
         task = asyncio.create_task(application.run())
         ready = asyncio.create_task(application.started.wait())
+        started_at = None
         try:
             while not ready.done():
                 if self._stop.is_set():
@@ -167,9 +168,14 @@ class PanelController:
                 )
                 await asyncio.sleep(0.1)
         finally:
+            elapsed = None if started_at is None else time.monotonic() - started_at
             ready.cancel()
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ready
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            finally:
+                if elapsed is not None:
+                    self._publish(elapsed=elapsed, metrics=application.store.snapshot())

@@ -106,6 +106,45 @@ def test_window_reports_file_error_and_keeps_responsive(window):
     assert not panel.error.get()
 
 
+def test_switch_from_numeric_to_string_metrics_keeps_panel_responsive(window, tmp_path):
+    root, panel = window
+    panel.start()
+    pump_until(root, lambda: panel.metric_picker.current() >= 0)
+    panel.stop()
+    pump_until(root, lambda: bool(panel.report_path.get()))
+    assert "время работы" in panel.details.get()
+
+    device_path = Path(panel.device.get())
+    device = json.loads(device_path.read_text(encoding="utf-8"))
+    device["metrics"] = [metric for metric in device["metrics"] if metric["type"] == "OctetString"]
+    device_path.write_text(json.dumps(device), encoding="utf-8")
+    scenario_path = tmp_path / "string-scenario.json"
+    scenario_path.write_text(
+        json.dumps(
+            {
+                "duration": 0.3,
+                "update_interval": 0.1,
+                "rules": [
+                    {"oid": device["metrics"][0]["oid"], "type": "constant", "value": "ready"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    panel.scenario.set(str(scenario_path))
+    panel.start()
+    assert not panel.report_path.get()
+    assert panel.metric_picker.current() == -1
+    pump_until(root, lambda: "Сценарий завершён" in panel.status.get())
+    assert set(panel.table.get_children()) == {metric["name"] for metric in device["metrics"]}
+    assert any(
+        panel.chart.itemcget(item, "text") == "В конфигурации нет числовых показателей"
+        for item in panel.chart.find_all()
+    )
+    panel.stop()
+    pump_until(root, lambda: bool(panel.report_path.get()))
+
+
 def test_modes_keep_custom_files_independent(window, monkeypatch):
     root, panel = window
     custom_paths = panel.selected_paths()
@@ -203,6 +242,28 @@ def test_closing_panel_cancels_pending_console_request(window):
     console.hide()
     panel.close()
     pump_until(root, lambda: not panel.controller.active and not console.client.active)
+
+
+def test_closing_panel_honors_editor_discard_confirmation(window, monkeypatch):
+    root, panel = window
+    panel.open_editor()
+    editor = panel.editor
+    assert editor is not None
+    editor.agent.variables["port"].set("12345")
+    confirmations = iter((False, True))
+    monkeypatch.setattr(
+        "snmp_emulator.gui_editor.messagebox.askyesno", lambda *_, **__: next(confirmations)
+    )
+
+    panel.close()
+    assert not panel._closing
+    assert editor.window.winfo_exists()
+    assert editor.agent.variables["port"].get() == "12345"
+
+    panel.close()
+    assert panel._closing
+    assert not editor.window.winfo_exists()
+    pump_until(root, lambda: not root.winfo_exists())
 
 
 @pytest.mark.parametrize(
@@ -347,6 +408,20 @@ def test_console_marks_each_run_and_retains_previous_output(window):
     assert output.count("Сеанс 2") == 1
     assert "device.json" in output
     assert "Сеанс 2" in console.target.get()
+
+
+def test_console_marks_device_outage_and_recovery_once(window):
+    _, panel = window
+    panel.open_console()
+    console = panel.console
+    snapshot = PanelSnapshot(state="running", session=1, address="127.0.0.1:1161")
+    console.refresh(snapshot, True)
+    console.refresh(replace(snapshot, state="unavailable"), True)
+    assert "Устройство недоступно" in console.target.get()
+    console.refresh(snapshot, True)
+    console.refresh(snapshot, True)
+    assert "Устройство недоступно" not in console.target.get()
+    assert console.output.get("1.0", "end").count("Доступ к устройству восстановлен") == 1
 
 
 def test_local_templates_work_without_running_emulator_and_choices_scroll(window):

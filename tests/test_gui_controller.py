@@ -100,6 +100,28 @@ def test_stop_restart_and_initial_reset(controller, profile):
     assert controller.snapshot().metrics[0].value == 15
 
 
+def test_stop_publishes_final_values_between_panel_updates(controller, profile, monkeypatch):
+    async def finish_metric_on_shutdown(application):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            application.store.update("cpu_usage", 45)
+
+    monkeypatch.setattr(
+        gui_controller.EmulatorApplication, "_run_scenario", finish_metric_on_shutdown
+    )
+    controller.start(*profile[:2])
+    wait_until(lambda: controller.snapshot().state == "running")
+    assert controller.snapshot().metrics[0].value == 15
+    controller.stop()
+    wait_until(lambda: not controller.active)
+    snapshot = controller.snapshot()
+    assert snapshot.state == "stopped"
+    assert snapshot.metrics[0].value == 45
+    report = json.loads(snapshot.report_path.read_text(encoding="utf-8"))
+    assert report["final_metrics"]["cpu_usage"] == snapshot.metrics[0].value
+
+
 def test_configuration_error_and_recovery(controller, profile):
     device, scenario, _ = profile
     controller.start(device.with_name("missing.json"), scenario)

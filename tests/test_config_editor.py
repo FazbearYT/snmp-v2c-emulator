@@ -1,7 +1,11 @@
 import json
 import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from stat import S_IMODE
+from threading import Event
 
 import pytest
 
@@ -191,6 +195,70 @@ def test_new_paths_may_alias_on_the_filesystem(
         save_pair(device_path, scenario_path, device, scenario)
 
     assert not list(tmp_path.iterdir())
+
+
+def test_concurrent_save_cannot_replace_a_shared_destination(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    device = read_device(EXAMPLES / "device.json")
+    scenario = read_scenario(EXAMPLES / "cpu-step.json")
+    device_path = tmp_path.resolve() / "device.json"
+    scenario_path = tmp_path.resolve() / "scenario.json"
+    competing_path = tmp_path.resolve() / "other-device.json"
+    scenario_path.write_bytes(b"old scenario")
+    before_scenario_replace = Event()
+    finish_saving = Event()
+    replace = Path.replace
+
+    def pause_scenario_replace(source: Path, target: Path) -> Path:
+        if target == scenario_path:
+            before_scenario_replace.set()
+            assert finish_saving.wait(10)
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", pause_scenario_replace)
+    competing_save = """
+import sys
+from snmp_emulator.config import ConfigurationError
+from snmp_emulator.config_editor import read_device, read_scenario, save_pair
+device, scenario, device_path, scenario_path = sys.argv[1:]
+try:
+    save_pair(device_path, scenario_path, read_device(device), read_scenario(scenario))
+except ConfigurationError as exc:
+    sys.exit(str(exc))
+"""
+    with ThreadPoolExecutor(1) as executor:
+        first_save = executor.submit(save_pair, device_path, scenario_path, device, scenario)
+        try:
+            assert before_scenario_replace.wait(5)
+            second_save = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    competing_save,
+                    str(EXAMPLES / "device-10.json"),
+                    str(EXAMPLES / "variable-load.json"),
+                    str(competing_path),
+                    str(scenario_path),
+                ],
+                env=os.environ | {"PYTHONPATH": str(EXAMPLES.parent / "src"), "PYTHONUTF8": "1"},
+                capture_output=True,
+                encoding="utf-8",
+                check=False,
+                timeout=5,
+            )
+            assert second_save.returncode == 1
+            assert "Файл уже сохраняется" in second_save.stderr
+            assert str(scenario_path) in second_save.stderr
+            assert scenario_path.read_bytes() == b"old scenario"
+            assert not competing_path.exists()
+        finally:
+            finish_saving.set()
+        first_save.result(timeout=5)
+
+    assert read_device(device_path) == device
+    assert read_scenario(scenario_path) == scenario
+    save_pair(device_path, scenario_path, device, scenario)
 
 
 @pytest.mark.parametrize("device_already_exists", [False, True])

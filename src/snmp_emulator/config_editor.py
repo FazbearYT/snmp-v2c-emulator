@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from errno import EACCES, EAGAIN, EDEADLK
+from hashlib import sha256
 from pathlib import Path
 from shutil import copy2, copymode, rmtree
 from stat import S_IREAD, S_IWRITE
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory, gettempdir, mkdtemp
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -21,6 +24,11 @@ from .json_config import (
     bind_config,
     read_json,
 )
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 DocumentName = Literal["device", "scenario"]
 Model = TypeVar("Model", bound=BaseModel)
@@ -175,6 +183,29 @@ def _check_distinct_paths(device: Path, scenario: Path) -> None:
         raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
 
 
+@contextmanager
+def _lock_destinations(destinations: tuple[Path, Path]) -> Iterator[None]:
+    lock_directory = Path(gettempdir()) / "snmp-v2c-emulator-config-locks"
+    lock_directory.mkdir(mode=0o700, exist_ok=True)
+    with ExitStack() as locks:
+        for destination in sorted(destinations):
+            path_key = os.fsencode(os.path.normcase(destination))
+            lock_path = lock_directory / sha256(path_key).hexdigest()
+            lock_file = locks.enter_context(lock_path.open("a+b"))
+            try:
+                if os.name == "nt":
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in (EACCES, EAGAIN, EDEADLK):
+                    raise
+                raise ConfigurationError(
+                    f"Файл уже сохраняется в другом окне или процессе: {destination}"
+                ) from exc
+        yield
+
+
 def _remove_backup(backup: Path) -> None:
     if os.name == "nt" and backup.exists():
         backup.chmod(S_IREAD | S_IWRITE)
@@ -241,12 +272,14 @@ def save_pair(
         device_file = Path(device_path).resolve()
         scenario_file = Path(scenario_path).resolve()
         _check_distinct_paths(device_file, scenario_file)
-        for path in (device_file, scenario_file):
-            if path.exists() and not path.is_file():
-                raise ConfigurationError(f"Выберите путь к файлу: {path}")
         device_text = json.dumps(device, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
         scenario_text = json.dumps(scenario, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-        _write_pair(device_file, scenario_file, device_text, scenario_text)
+        with _lock_destinations((device_file, scenario_file)):
+            _check_distinct_paths(device_file, scenario_file)
+            for path in (device_file, scenario_file):
+                if path.exists() and not path.is_file():
+                    raise ConfigurationError(f"Выберите путь к файлу: {path}")
+            _write_pair(device_file, scenario_file, device_text, scenario_text)
     except ConfigurationError:
         raise
     except (OSError, RuntimeError, ValueError) as exc:
