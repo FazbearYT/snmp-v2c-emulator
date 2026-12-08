@@ -148,6 +148,11 @@ class PanelController:
                 await asyncio.wait((task, ready), timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
             started_at = time.monotonic()
             config = application.config
+            self._publish(
+                duration=config.duration,
+                address=f"{config.agent.host}:{config.agent.port}",
+                community=config.agent.community,
+            )
             while not self._stop.is_set():
                 if task.done():
                     await task
@@ -161,9 +166,6 @@ class PanelController:
                         else ("completed" if completed else "running")
                     ),
                     elapsed=elapsed,
-                    duration=config.duration,
-                    address=f"{config.agent.host}:{config.agent.port}",
-                    community=config.agent.community,
                     metrics=application.store.snapshot(),
                 )
                 await asyncio.sleep(0.1)

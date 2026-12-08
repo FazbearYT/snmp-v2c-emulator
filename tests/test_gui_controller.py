@@ -122,6 +122,31 @@ def test_stop_publishes_final_values_between_panel_updates(controller, profile, 
     assert report["final_metrics"]["cpu_usage"] == snapshot.metrics[0].value
 
 
+def test_stop_at_readiness_preserves_endpoint_and_metrics(controller, profile, monkeypatch):
+    observe = controller._observe
+
+    async def stop_at_readiness(application):
+        wait_for_ready = application.started.wait
+
+        async def wait_then_stop():
+            await wait_for_ready()
+            controller.stop()
+
+        monkeypatch.setattr(application.started, "wait", wait_then_stop)
+        await observe(application)
+
+    monkeypatch.setattr(controller, "_observe", stop_at_readiness)
+    controller.start(*profile[:2])
+    wait_until(lambda: not controller.active)
+
+    snapshot = controller.snapshot()
+    assert snapshot.state == "stopped"
+    assert snapshot.address == f"127.0.0.1:{profile[2]}"
+    assert snapshot.community == "public"
+    assert snapshot.duration == 0.2
+    assert snapshot.metrics
+
+
 def test_configuration_error_and_recovery(controller, profile):
     device, scenario, _ = profile
     controller.start(device.with_name("missing.json"), scenario)

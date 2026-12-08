@@ -185,8 +185,12 @@ def _check_distinct_paths(device: Path, scenario: Path) -> None:
 
 @contextmanager
 def _lock_destinations(destinations: tuple[Path, Path]) -> Iterator[None]:
-    lock_directory = Path(gettempdir()) / "snmp-v2c-emulator-config-locks"
-    lock_directory.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        cache_root = Path(os.environ.get("LOCALAPPDATA") or gettempdir())
+    else:
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    lock_directory = cache_root / "snmp-v2c-emulator" / "config-locks"
+    lock_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as locks:
         for destination in sorted(destinations):
             path_key = os.fsencode(os.path.normcase(destination))

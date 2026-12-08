@@ -205,6 +205,10 @@ def test_concurrent_save_cannot_replace_a_shared_destination(
     device_path = tmp_path.resolve() / "device.json"
     scenario_path = tmp_path.resolve() / "scenario.json"
     competing_path = tmp_path.resolve() / "other-device.json"
+    competing_temp = tmp_path.resolve() / "other-temp"
+    competing_temp.mkdir()
+    cache_variable = "LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME"
+    monkeypatch.setenv(cache_variable, str(tmp_path.resolve() / "cache"))
     scenario_path.write_bytes(b"old scenario")
     before_scenario_replace = Event()
     finish_saving = Event()
@@ -241,7 +245,14 @@ except ConfigurationError as exc:
                     str(competing_path),
                     str(scenario_path),
                 ],
-                env=os.environ | {"PYTHONPATH": str(EXAMPLES.parent / "src"), "PYTHONUTF8": "1"},
+                env=os.environ
+                | {
+                    "PYTHONPATH": str(EXAMPLES.parent / "src"),
+                    "PYTHONUTF8": "1",
+                    "TEMP": str(competing_temp),
+                    "TMP": str(competing_temp),
+                    "TMPDIR": str(competing_temp),
+                },
                 capture_output=True,
                 encoding="utf-8",
                 check=False,
