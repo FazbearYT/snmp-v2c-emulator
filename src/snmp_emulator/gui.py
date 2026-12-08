@@ -80,13 +80,14 @@ class EmulatorPanel:
         self.selected_metric = tk.StringVar()
         self._build()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(100, self._refresh)
+        root.bind("<Destroy>", self._cancel_refresh, add=True)
+        self._refresh_id = root.after(100, self._refresh)
 
     def _build(self) -> None:
         root = self.root
         root.title("SNMP · Панель эмулятора")
         root.geometry("1060x690")
-        root.minsize(850, 560)
+        root.minsize(850, 650)
         root.configure(background="#edf2f7")
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -338,7 +339,11 @@ class EmulatorPanel:
             self._set_active(self.controller.active)
             if snapshot.metrics:
                 self._show_metrics(snapshot)
-        self.root.after(100, self._refresh)
+        self._refresh_id = self.root.after(100, self._refresh)
+
+    def _cancel_refresh(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            self.root.after_cancel(self._refresh_id)
 
     def _show_error(self, *_args: str) -> None:
         if self.error.get():

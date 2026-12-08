@@ -266,6 +266,14 @@ def test_closing_panel_honors_editor_discard_confirmation(window, monkeypatch):
     pump_until(root, lambda: not root.winfo_exists())
 
 
+def test_destroy_cancels_the_scheduled_panel_refresh(window):
+    root, panel = window
+    callback = panel._refresh_id
+    assert callback in root.tk.splitlist(root.tk.call("after", "info"))
+    root.destroy()
+    assert callback not in root.tk.splitlist(root.tk.call("after", "info"))
+
+
 @pytest.mark.parametrize(
     "profile,count,branch",
     [
