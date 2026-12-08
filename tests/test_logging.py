@@ -231,6 +231,22 @@ def test_gui_configuration_errors_are_logged_once_and_shown(tmp_path, category, 
     assert expected in controller.snapshot().error
 
 
+def test_invalid_device_keeps_diagnostic_without_configuration_values(tmp_path, caplog):
+    document = json.loads((EXAMPLES / "device.json").read_text(encoding="utf-8"))
+    document["agent"].update(host="localhost", community="lab-demo")
+    device = tmp_path / "device.json"
+    device.write_text(json.dumps(document), encoding="utf-8")
+    controller = PanelController()
+
+    with caplog.at_level(logging.ERROR):
+        controller._run(device, EXAMPLES / "stable.json")
+
+    assert "agent:" in controller.snapshot().error
+    assert "IPv4" in controller.snapshot().error
+    assert "lab-demo" not in controller.snapshot().error
+    assert "lab-demo" not in caplog.text
+
+
 def test_busy_port_is_logged_once_by_cli_and_gui(tmp_path, caplog):
     document = json.loads((EXAMPLES / "device.json").read_text(encoding="utf-8"))
     device = tmp_path / "device.json"

@@ -15,6 +15,7 @@ from .config import (
     MetricConfig,
     OidResponseConfig,
     ScenarioConfig,
+    validation_message,
 )
 from .domain.oid import ObjectIdentifier
 
@@ -31,7 +32,10 @@ class DeviceConfig(BaseModel):
     @field_validator("agent")
     @classmethod
     def validate_agent(cls, value: AgentConfig) -> AgentConfig:
-        IPv4Address(value.host)
+        try:
+            IPv4Address(value.host)
+        except ValueError as exc:
+            raise ValueError("agent host must be an IPv4 address") from exc
         return value
 
     @model_validator(mode="after")
@@ -214,5 +218,9 @@ def load_json_config(device_path: str | Path, scenario_path: str | Path) -> Emul
         device = DeviceConfig.model_validate(read_json(device_path))
         scenario = ScenarioDocument.model_validate(read_json(scenario_path))
         return bind_config(device, scenario)
-    except (ValidationError, ValueError) as exc:
+    except ValidationError as exc:
+        raise ConfigurationError(validation_message(exc)) from exc
+    except ConfigurationError:
+        raise
+    except ValueError as exc:
         raise ConfigurationError(str(exc)) from exc

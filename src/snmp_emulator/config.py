@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 from yaml.constructor import ConstructorError
+from yaml.error import MarkedYAMLError
 from yaml.nodes import MappingNode, Node, ScalarNode
 
 from .domain.oid import ObjectIdentifier
@@ -327,6 +328,15 @@ class ConfigurationError(ValueError):
     pass
 
 
+def validation_message(error: ValidationError) -> str:
+    messages = []
+    for issue in error.errors(include_input=False, include_context=False, include_url=False):
+        location = ".".join(map(str, issue["loc"]))
+        message = issue["msg"]
+        messages.append(f"{location}: {message}" if location else message)
+    return "\n".join(messages)
+
+
 def load_config(path: str | Path) -> EmulatorConfig:
     source = Path(path)
     try:
@@ -337,7 +347,11 @@ def load_config(path: str | Path) -> EmulatorConfig:
         raise ConfigurationError(f"cannot read {source}: {exc}") from exc
     except UnicodeError as exc:
         raise ConfigurationError(f"cannot decode {source} as UTF-8: {exc}") from exc
+    except MarkedYAMLError as exc:
+        mark = exc.problem_mark
+        location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+        raise ConfigurationError(f"invalid YAML: {exc.problem} in {source}{location}") from exc
     except (yaml.YAMLError, RecursionError) as exc:
         raise ConfigurationError(f"invalid YAML: {exc}") from exc
     except ValidationError as exc:
-        raise ConfigurationError(str(exc)) from exc
+        raise ConfigurationError(validation_message(exc)) from exc
