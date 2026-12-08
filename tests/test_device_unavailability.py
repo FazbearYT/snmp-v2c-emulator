@@ -132,6 +132,31 @@ async def test_cancel_and_restart_clears_unavailable_state():
         assert app.store.get_by_name("cpu").value == 15
 
 
+@pytest.mark.asyncio
+async def test_initial_outage_is_active_before_readiness():
+    app = EmulatorApplication(make_config(at=0, length=0.3))
+    task = asyncio.create_task(app.run())
+    try:
+        async with asyncio.timeout(2):
+            await app.started.wait()
+        assert app.agent.unavailable
+        await until(lambda: not app.agent.unavailable)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_expired_outage_does_not_change_availability(caplog):
+    app = EmulatorApplication(make_config(at=0.2, length=0.3))
+    caplog.set_level(logging.INFO, logger="snmp_emulator.adapters.pysnmp_agent")
+    await app._schedule_unavailability(asyncio.get_running_loop().time() - 1)
+
+    assert not app.agent.unavailable
+    assert "SNMP availability changed" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "outage",
     [

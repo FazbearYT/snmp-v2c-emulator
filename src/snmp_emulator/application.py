@@ -71,10 +71,15 @@ class EmulatorApplication:
         if outage is None:
             return
         loop = asyncio.get_running_loop()
-        await asyncio.sleep(max(0, started_at + outage.at - loop.time()))
-        self.agent.set_unavailable(True)
+        outage_start = started_at + outage.at
+        outage_end = outage_start + outage.duration
+        delay = outage_start - loop.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
         try:
-            await asyncio.sleep(max(0, started_at + outage.at + outage.duration - loop.time()))
+            if loop.time() < outage_end:
+                self.agent.set_unavailable(True)
+                await asyncio.sleep(max(0, outage_end - loop.time()))
         finally:
             self.agent.set_unavailable(False)
 
@@ -93,6 +98,8 @@ class EmulatorApplication:
     async def run(self) -> None:
         if self._running:
             raise RuntimeError("emulator application is already running")
+        for metric in self.config.metrics:
+            self.store.update(metric.name, metric.initial)
         self._running = True
         self.scenario_completed = False
         self.stats = RunStatistics()
@@ -105,11 +112,14 @@ class EmulatorApplication:
         try:
             await self.agent.start()
             started_at = asyncio.get_running_loop().time()
-            self.started.set()
             LOGGER.info("listening on udp://%s:%d", self.config.agent.host, self.config.agent.port)
+            outage = self.config.unavailability
+            if outage is not None and outage.at == 0:
+                self.agent.set_unavailable(True)
+            self.started.set()
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(self._run_scenario())
-                if self.config.unavailability is not None:
+                if outage is not None:
                     tasks.create_task(self._schedule_unavailability(started_at))
                 tasks.create_task(asyncio.Event().wait())
         except asyncio.CancelledError:
