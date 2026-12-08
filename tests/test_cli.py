@@ -126,6 +126,26 @@ def test_version_needs_no_configuration(capsys) -> None:
     assert capsys.readouterr().out.strip() == cli.__version__
 
 
+@pytest.mark.parametrize("parent_is_file", [False, True])
+def test_invalid_report_destination_is_rejected_before_application(
+    parent_is_file, monkeypatch, tmp_path, caplog
+) -> None:
+    def unexpected_application(config):
+        pytest.fail("invalid report location must not create application")
+
+    monkeypatch.setattr(cli, "EmulatorApplication", unexpected_application)
+    if parent_is_file:
+        blocker = tmp_path / "existing-file"
+        blocker.write_text("unchanged", encoding="utf-8")
+        destination = blocker / "nested" / "report.json"
+        expected = "report parent is not a directory"
+    else:
+        destination = tmp_path
+        expected = "report destination is not a regular file"
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 1
+    assert expected in caplog.text
+
+
 def test_checks_configuration(capsys: pytest.CaptureFixture[str]) -> None:
     result = cli.main(["--config", str(EXAMPLE_CONFIG), "--check-config"])
 

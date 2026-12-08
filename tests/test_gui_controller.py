@@ -158,6 +158,22 @@ def test_configuration_error_and_recovery(controller, profile):
     assert not controller.snapshot().error
 
 
+def test_invalid_report_folder_is_rejected_before_application(
+    controller, profile, monkeypatch, tmp_path
+):
+    def unexpected_application(*args, **kwargs):
+        pytest.fail("invalid report location must not create application")
+
+    (tmp_path / "reports").write_text("unchanged", encoding="utf-8")
+    monkeypatch.setattr(gui_controller, "EmulatorApplication", unexpected_application)
+    assert controller.start(*profile[:2])
+    wait_until(lambda: not controller.active)
+    snapshot = controller.snapshot()
+    assert snapshot.state == "error"
+    assert "report parent is not a directory" in snapshot.error
+    assert not snapshot.metrics
+
+
 def test_busy_port(controller, profile):
     device, scenario, port = profile
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied:

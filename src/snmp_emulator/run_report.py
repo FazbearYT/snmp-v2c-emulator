@@ -12,8 +12,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .config import EmulatorConfig
+
+MAX_REPORT_STEM_LENGTH = 48
 
 
 def utc_now() -> datetime:
@@ -79,6 +82,7 @@ def build_report(
     scenario_id: str,
     started: datetime,
     ended: datetime,
+    duration_seconds: float,
     initial_values: dict[str, Any],
     final_values: dict[str, Any],
     scenario_completed: bool,
@@ -91,7 +95,7 @@ def build_report(
         "configuration": public_config(config),
         "started_at": started.isoformat(),
         "ended_at": ended.isoformat(),
-        "duration_seconds": max(0.0, (ended - started).total_seconds()),
+        "duration_seconds": duration_seconds,
         "scenario_completed": scenario_completed,
         "outcome": status,
         "initial_metrics": initial_values,
@@ -109,6 +113,16 @@ def build_report(
     }
 
 
+def validate_report_destination(path: Path) -> None:
+    if path.exists() and not path.is_file():
+        raise OSError(f"report destination is not a regular file: {path}")
+    for parent in path.parents:
+        if parent.exists():
+            if not parent.is_dir():
+                raise NotADirectoryError(f"report parent is not a directory: {parent}")
+            break
+
+
 def save_report(path: Path, document: dict[str, Any]) -> None:
     """Write to a temporary file and replace the destination atomically."""
     path = Path(path)
@@ -119,7 +133,7 @@ def save_report(path: Path, document: dict[str, Any]) -> None:
             mode="w",
             encoding="utf-8",
             dir=path.parent,
-            prefix=f".{path.name}.",
+            prefix=".snmp-",
             suffix=".tmp",
             delete=False,
         ) as output:
@@ -136,4 +150,5 @@ def save_report(path: Path, document: dict[str, Any]) -> None:
 
 def default_report_path(source: Path) -> Path:
     stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
-    return Path.cwd() / "reports" / f"{source.stem}-{stamp}.json"
+    stem = source.stem[:MAX_REPORT_STEM_LENGTH]
+    return Path.cwd() / "reports" / f"{stem}-{stamp}-{uuid4().hex[:16]}.json"

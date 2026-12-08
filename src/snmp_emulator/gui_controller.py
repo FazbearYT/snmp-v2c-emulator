@@ -13,7 +13,7 @@ from .application import EmulatorApplication
 from .config import ConfigurationError
 from .domain.metric import Metric
 from .json_config import load_json_config
-from .run_report import default_report_path
+from .run_report import default_report_path, validate_report_destination
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,10 +109,12 @@ class PanelController:
         try:
             config = load_json_config(device, scenario)
             if not self._stop.is_set():
+                report_path = default_report_path(scenario)
+                validate_report_destination(report_path)
                 application = EmulatorApplication(
                     config,
                     scenario_id=scenario.stem,
-                    report_path=default_report_path(scenario),
+                    report_path=report_path,
                 )
                 try:
                     asyncio.run(self._observe(application))

@@ -108,10 +108,12 @@ class EmulatorApplication:
         self.saved_report_path = None
         initial = {metric.name: metric.value for metric in self.store.snapshot()}
         started: datetime = utc_now()
+        loop = asyncio.get_running_loop()
+        run_started_at = loop.time()
         failed = False
         try:
             await self.agent.start()
-            started_at = asyncio.get_running_loop().time()
+            started_at = loop.time()
             LOGGER.info("listening on udp://%s:%d", self.config.agent.host, self.config.agent.port)
             outage = self.config.unavailability
             if outage is not None and outage.at == 0:
@@ -148,6 +150,7 @@ class EmulatorApplication:
                     scenario_id=self.scenario_id,
                     started=started,
                     ended=ended,
+                    duration_seconds=loop.time() - run_started_at,
                     initial_values=initial,
                     final_values=final,
                     scenario_completed=self.scenario_completed,

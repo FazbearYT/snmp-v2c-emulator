@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import socket
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ from snmp_emulator.run_report import (
     RequestCounters,
     RunStatistics,
     build_report,
+    default_report_path,
     save_report,
     utc_now,
 )
@@ -120,6 +123,26 @@ async def test_early_stop_is_distinct_from_completed_run(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_report_duration_survives_a_backward_clock_adjustment(monkeypatch, tmp_path):
+    wall_start = utc_now()
+    wall_end = wall_start - timedelta(hours=1)
+    wall_clock = iter((wall_start, wall_end))
+    monkeypatch.setattr("snmp_emulator.application.utc_now", lambda: next(wall_clock))
+    path = tmp_path / "clock-adjusted.json"
+    application = EmulatorApplication(configuration(), report_path=path)
+    task = asyncio.create_task(application.run())
+    try:
+        await asyncio.wait_for(application.started.wait(), 2)
+        await asyncio.sleep(0.05)
+    finally:
+        await terminate(task)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["started_at"] == wall_start.isoformat()
+    assert report["ended_at"] == wall_end.isoformat()
+    assert report["duration_seconds"] >= 0.05
+
+
+@pytest.mark.asyncio
 async def test_handled_bind_failure_saves_failed_report(tmp_path: Path):
     port = reserve_port()
     config = configuration(port=port)
@@ -185,6 +208,27 @@ def test_report_write_error_does_not_destroy_existing_file(tmp_path: Path, monke
     assert not list(tmp_path.glob("*.tmp"))
 
 
+def test_report_saves_to_long_valid_filename(tmp_path: Path):
+    max_length = 250 - len(str(tmp_path)) - 1 if os.name == "nt" else 249
+    path = tmp_path / ("r" * (max_length - len(".json")) + ".json")
+    path.write_text("original", encoding="utf-8")
+    save_report(path, {"outcome": "completed"})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"outcome": "completed"}
+
+
+def test_default_reports_keep_distinct_paths_at_the_same_time(monkeypatch, tmp_path):
+    timestamp = utc_now()
+    monkeypatch.setattr("snmp_emulator.run_report.utc_now", lambda: timestamp)
+    source = Path("сценарий" * 24 + ".json")
+    first = default_report_path(source)
+    second = default_report_path(source)
+    assert first.parent == second.parent == tmp_path / "reports"
+    assert first != second
+    for path in (first, second):
+        save_report(path, {"outcome": "completed"})
+    assert len(list(first.parent.glob("*.json"))) == 2
+
+
 def test_build_report_has_no_raw_log_and_limits_errors():
     config = configuration()
     stats = RunStatistics()
@@ -197,6 +241,7 @@ def test_build_report_has_no_raw_log_and_limits_errors():
         scenario_id="sample",
         started=now,
         ended=now,
+        duration_seconds=0,
         initial_values={"cpu": 15},
         final_values={"cpu": 15},
         scenario_completed=False,
@@ -247,6 +292,7 @@ def test_report_persistence_emits_no_credentials(caplog, tmp_path):
         scenario_id="example",
         started=now,
         ended=now,
+        duration_seconds=0,
         initial_values={},
         final_values={},
         scenario_completed=True,
