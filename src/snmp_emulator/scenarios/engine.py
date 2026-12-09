@@ -12,6 +12,7 @@ from ..config import (
     SetActionConfig,
     StepActionConfig,
 )
+from ..domain.metric import Metric
 from ..domain.store import MetricStore
 from .actions import (
     Action,
@@ -126,8 +127,18 @@ class ScenarioEngine:
         self._apply_tick(Decimal(0))
 
     def _apply_tick(self, elapsed: Decimal) -> None:
-        previous_values = {metric.name: metric.value for metric in self.store.snapshot()}
-        metric_scenarios: dict[str, str] = {}
+        log_changes = LOGGER.isEnabledFor(logging.INFO)
+        assignments: dict[str, tuple[Metric, object, str]] = {}
+
+        def update_metric(name: str, value: object, scenario_name: str) -> None:
+            metric = self.store.get_by_name(name)
+            if metric is None:
+                raise KeyError(name)
+            if log_changes:
+                previous = assignments[name][1] if name in assignments else metric.value
+                assignments[name] = metric, previous, scenario_name
+            metric.update(value)
+
         for scenario in self.scenarios:
             local_elapsed = elapsed
             if scenario.repeat_every is not None:
@@ -135,25 +146,29 @@ class ScenarioEngine:
                 cycle, local_elapsed = decimal_divmod(elapsed, repeat_every)
                 if cycle != self._scenario_cycles[scenario.name]:
                     for metric_name, value in self._scenario_baselines[scenario.name].items():
-                        self.store.update(metric_name, value)
-                        metric_scenarios[metric_name] = scenario.name
+                        update_metric(metric_name, value, scenario.name)
                     self._scenario_cycles[scenario.name] = cycle
             for action in scenario.actions:
                 active, value = action.value_at(local_elapsed)
                 if active:
-                    self.store.update(action.metric, value)
-                    metric_scenarios[action.metric] = scenario.name
-        for metric in self.store.snapshot():
-            previous_value = previous_values[metric.name]
-            if metric.value != previous_value:
-                LOGGER.info(
-                    "metric %s oid=%s changed: %r -> %r (scenario=%s)",
-                    metric.name,
-                    metric.oid,
-                    previous_value,
-                    metric.value,
-                    metric_scenarios[metric.name],
-                )
+                    update_metric(action.metric, value, scenario.name)
+        changes = sorted(
+            (
+                assignment
+                for assignment in assignments.values()
+                if assignment[0].value != assignment[1]
+            ),
+            key=lambda assignment: assignment[0].oid,
+        )
+        for metric, previous, scenario_name in changes:
+            LOGGER.info(
+                "metric %s oid=%s changed: %r -> %r (scenario=%s)",
+                metric.name,
+                metric.oid,
+                previous,
+                metric.value,
+                scenario_name,
+            )
 
     async def run(self) -> None:
         self.start()
