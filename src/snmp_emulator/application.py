@@ -92,7 +92,7 @@ class EmulatorApplication:
         self.stats.record_error(f"{type(error).__name__}: {detail}")
 
     async def _run_scenario(self) -> None:
-        await self.scenario_engine.run()
+        await self.scenario_engine.run_started()
         self.scenario_completed = True
 
     async def run(self) -> None:
@@ -110,20 +110,39 @@ class EmulatorApplication:
         started: datetime = utc_now()
         loop = asyncio.get_running_loop()
         run_started_at = loop.time()
+        outage = self.config.unavailability
         failed = False
         try:
-            await self.agent.start()
-            started_at = loop.time()
-            LOGGER.info("listening on udp://%s:%d", self.config.agent.host, self.config.agent.port)
-            outage = self.config.unavailability
-            if outage is not None and outage.at == 0:
-                self.agent.set_unavailable(True)
-            self.started.set()
+            startup_error = None
             async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(self._run_scenario())
-                if outage is not None:
-                    tasks.create_task(self._schedule_unavailability(started_at))
-                tasks.create_task(asyncio.Event().wait())
+                scenario_tasks = []
+
+                def prepare_agent() -> None:
+                    started_at = loop.time()
+                    self.scenario_engine.apply_initial_tick()
+                    if outage is not None:
+                        elapsed = loop.time() - started_at
+                        if outage.at <= elapsed < outage.at + outage.duration:
+                            self.agent.set_unavailable(True)
+                        scenario_tasks.append(
+                            tasks.create_task(self._schedule_unavailability(started_at))
+                        )
+                    scenario_tasks.append(tasks.create_task(self._run_scenario()))
+
+                try:
+                    await self.agent.start(before_receiving=prepare_agent)
+                except Exception as exc:
+                    startup_error = exc
+                    for task in scenario_tasks:
+                        task.cancel()
+                else:
+                    LOGGER.info(
+                        "listening on udp://%s:%d", self.config.agent.host, self.config.agent.port
+                    )
+                    self.started.set()
+                    await asyncio.Event().wait()
+            if startup_error is not None:
+                raise startup_error
         except asyncio.CancelledError:
             raise
         except BaseException as exc:

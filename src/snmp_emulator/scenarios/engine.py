@@ -112,14 +112,22 @@ class ScenarioEngine:
     def tick(self) -> bool:
         if self._started_at is None:
             self.start()
-        previous_values = {metric.name: metric.value for metric in self.store.snapshot()}
-        metric_scenarios: dict[str, str] = {}
         elapsed = decimal_number(self.clock.now()) - self._started_at
         completed = self.duration is not None and elapsed >= decimal_number(self.duration)
         if self.duration is not None:
             elapsed = min(elapsed, decimal_number(self.duration))
             tick_index, _ = decimal_divmod(elapsed, decimal_number(self.tick_interval))
             elapsed = tick_index * decimal_number(self.tick_interval)
+        self._apply_tick(elapsed)
+        return completed
+
+    def apply_initial_tick(self) -> None:
+        self.start()
+        self._apply_tick(Decimal(0))
+
+    def _apply_tick(self, elapsed: Decimal) -> None:
+        previous_values = {metric.name: metric.value for metric in self.store.snapshot()}
+        metric_scenarios: dict[str, str] = {}
         for scenario in self.scenarios:
             local_elapsed = elapsed
             if scenario.repeat_every is not None:
@@ -146,10 +154,14 @@ class ScenarioEngine:
                     metric.value,
                     metric_scenarios[metric.name],
                 )
-        return completed
 
     async def run(self) -> None:
         self.start()
+        await self.run_started()
+
+    async def run_started(self) -> None:
+        if self._started_at is None:
+            raise RuntimeError("scenario clock has not been started")
         while True:
             if self.tick():
                 return

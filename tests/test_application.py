@@ -40,14 +40,18 @@ async def test_stops_agent_when_scenario_engine_fails() -> None:
         started = False
         stopped = False
 
-        async def start(self) -> None:
+        async def start(self, *, before_receiving) -> None:
             self.started = True
+            before_receiving()
 
         async def stop(self) -> None:
             self.stopped = True
 
     class FailingScenarioEngine:
-        async def run(self) -> None:
+        def apply_initial_tick(self) -> None:
+            pass
+
+        async def run_started(self) -> None:
             raise RuntimeError("scenario failed")
 
     agent = FakeAgent()
@@ -73,7 +77,7 @@ async def test_cancellation_during_start_still_stops_agent() -> None:
             self.start_entered = asyncio.Event()
             self.stopped = False
 
-        async def start(self) -> None:
+        async def start(self, *, before_receiving) -> None:
             self.start_entered.set()
             await asyncio.Event().wait()
 
@@ -120,7 +124,7 @@ async def test_duplicate_run_during_start_does_not_clean_up_first_start() -> Non
             self.entered = asyncio.Event()
             self.stopped = False
 
-        async def start(self):
+        async def start(self, *, before_receiving):
             self.entered.set()
             await asyncio.Event().wait()
 
