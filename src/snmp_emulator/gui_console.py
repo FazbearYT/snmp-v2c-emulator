@@ -7,6 +7,22 @@ from datetime import datetime
 from tkinter import ttk
 
 from .gui_controller import PanelSnapshot
+from .gui_theme import (
+    ACCENT_TEXT,
+    AMBER,
+    BORDER,
+    FIELD,
+    FOCUS,
+    GREEN,
+    MONO,
+    MUTED,
+    RED,
+    SELECTED,
+    SURFACE,
+    TEXT,
+    apply_theme,
+)
+from .gui_widgets import Scrollbar
 from .snmp_console import (
     COMMAND_HELP,
     LOCAL_COMMANDS,
@@ -49,46 +65,19 @@ class TemplateTooltip:
         self.window.deiconify()
 
     def _draw_popup(self, window: tk.Toplevel) -> None:
-        fill = "#f8fbff"
-        border = "#91a6ba"
-        corner_background = ttk.Style(window).lookup("TFrame", "background")
-        if window.tk.call("tk", "windowingsystem") == "win32":
-            corner_background = "#ff00ff"
-            window.attributes("-transparentcolor", corner_background)
-
         canvas = tk.Canvas(
             window,
-            background=corner_background,
+            background=FIELD,
             borderwidth=0,
             highlightthickness=0,
         )
-        label = ttk.Label(canvas, text=self.text, background=fill, wraplength=360)
+        label = ttk.Label(canvas, text=self.text, background=FIELD, wraplength=340)
         padding_x, padding_y = 12, 8
         width = label.winfo_reqwidth() + 2 * padding_x
         height = label.winfo_reqheight() + 2 * padding_y
         canvas.configure(width=width, height=height)
         canvas.pack()
-
-        left, top = 1, 1
-        right, bottom = width - 2, height - 2
-        radius = 12
-        canvas.create_polygon(
-            (left, top + radius),
-            (left, top),
-            (left + radius, top),
-            (right - radius, top),
-            (right, top),
-            (right, top + radius),
-            (right, bottom - radius),
-            (right, bottom),
-            (right - radius, bottom),
-            (left + radius, bottom),
-            (left, bottom),
-            (left, bottom - radius),
-            fill=fill,
-            outline=border,
-            smooth=True,
-        )
+        canvas.create_rectangle(0, 0, width - 1, height - 1, outline=BORDER)
         canvas.create_window(padding_x, padding_y, window=label, anchor="nw")
 
     def hide(self, _event: tk.Event | None = None) -> None:
@@ -105,8 +94,9 @@ class SnmpConsoleWindow:
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
         self.window.title("SNMP · Консоль запросов")
-        self.window.geometry("1000x700")
-        self.window.minsize(760, 560)
+        self.window.geometry("900x660")
+        self.window.minsize(680, 520)
+        apply_theme(self.window)
         self.window.protocol("WM_DELETE_WINDOW", self.hide)
         self.client = ConsoleClient()
         self.snapshot = PanelSnapshot()
@@ -122,36 +112,71 @@ class SnmpConsoleWindow:
         self._build()
         self.command.trace_add("write", self._update_suggestions)
         self._update_suggestions()
-        self._append(
-            "Консоль выполняет реальные SNMP v2c-запросы по UDP.\n"
-            "Шаблон подставляет команду; Enter или «Выполнить» отправляет запрос.\n"
-            "Tab — первая подсказка, ↑/↓ — история. HELP — справка, CLEAR — очистка вывода.\n"
-        )
 
     def _build(self) -> None:
-        frame = ttk.Frame(self.window, padding=18)
+        frame = ttk.Frame(self.window, padding=(18, 14))
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="SNMP-запросы к работающему эмулятору", style="Status.TLabel").pack(
-            anchor="w"
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        ttk.Label(frame, text="SNMP-консоль", style="Title.TLabel").grid(row=0, sticky="w")
+        self.target_label = ttk.Label(frame, textvariable=self.target, style="Muted.TLabel")
+        self.target_label.grid(row=1, sticky="ew", pady=(4, 14))
+
+        output_frame = ttk.Frame(frame, style="Surface.TFrame", padding=(1, 1, 1, 0))
+        output_frame.grid(row=2, sticky="nsew")
+        ttk.Label(output_frame, text="Журнал запросов", style="SurfaceSection.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(7, 6)
         )
-        ttk.Label(frame, textvariable=self.target).pack(anchor="w", pady=(6, 12))
+        self.output = tk.Text(
+            output_frame,
+            state="disabled",
+            wrap="none",
+            height=8,
+            width=1,
+            background=SURFACE,
+            foreground=TEXT,
+            selectbackground=SELECTED,
+            selectforeground=TEXT,
+            font=MONO,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=FOCUS,
+            padx=12,
+            pady=8,
+        )
+        self.output.tag_configure("command", foreground=ACCENT_TEXT)
+        self.output.tag_configure("event", foreground=MUTED)
+        self.output.tag_configure("error", foreground=RED)
+        vertical = Scrollbar(output_frame, command=self.output.yview)
+        horizontal = Scrollbar(output_frame, orient="horizontal", command=self.output.xview)
+        self.output.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        output_frame.columnconfigure(0, weight=1)
+        output_frame.rowconfigure(1, weight=1)
+        self.output.grid(row=1, column=0, sticky="nsew")
+        vertical.grid(row=1, column=1, sticky="ns")
+        horizontal.grid(row=2, column=0, sticky="ew")
+
         templates = ttk.Frame(frame)
-        templates.pack(fill="x")
+        templates.grid(row=3, sticky="ew", pady=(12, 8))
+        ttk.Style(templates).configure("ConsoleTemplate.TButton", font=MONO, padding=(8, 5))
         self.template_buttons = {}
         self.template_tooltips = {}
-        for operation in COMMAND_HELP:
+        for column, operation in enumerate(COMMAND_HELP):
             button = ttk.Button(
                 templates,
                 text=operation,
                 command=lambda op=operation: self.template(op),
+                style="ConsoleTemplate.TButton",
+                width=0,
             )
-            button.pack(side="left", padx=(0, 8))
+            button.grid(row=0, column=column, sticky="w", padx=(0, 6))
             self.template_buttons[operation] = button
             self.template_tooltips[operation] = TemplateTooltip(button, COMMAND_HELP[operation])
-        ttk.Label(frame, textvariable=self.hint, wraplength=900).pack(anchor="w", pady=(10, 6))
+
         command_row = ttk.Frame(frame)
-        command_row.pack(fill="x")
-        self.entry = ttk.Entry(command_row, textvariable=self.command, font=("Consolas", 11))
+        command_row.grid(row=4, sticky="ew")
+        self.entry = ttk.Entry(command_row, textvariable=self.command, style="Mono.TEntry", width=1)
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Tab>", self._complete_first)
         self.entry.bind("<Up>", lambda _: self._recall(-1))
@@ -161,19 +186,44 @@ class SnmpConsoleWindow:
         )
         self.clear_input_button.pack(side="left", padx=(4, 0))
         self.run_button = ttk.Button(
-            command_row, text="Выполнить", command=self.execute, state="disabled"
+            command_row,
+            text="Выполнить",
+            command=self.execute,
+            state="disabled",
+            style="Accent.TButton",
         )
         self.run_button.pack(side="left", padx=8)
         self.cancel_button = ttk.Button(
             command_row, text="Отменить", command=self.client.cancel, state="disabled"
         )
         self.cancel_button.pack(side="left")
+        hint = ttk.Label(frame, textvariable=self.hint, style="Muted.TLabel")
+        hint.grid(row=5, sticky="ew", pady=(8, 5))
+
+        def resize_labels(event: tk.Event) -> None:
+            wraplength = max(1, event.width - 44)
+            self.target_label.configure(wraplength=wraplength)
+            hint.configure(wraplength=wraplength)
+
+        frame.bind("<Configure>", resize_labels)
         choices_frame = ttk.Frame(frame)
-        choices_frame.pack(fill="x", pady=(6, 10))
+        choices_frame.grid(row=6, sticky="ew")
         self.choices = tk.Listbox(
-            choices_frame, height=4, exportselection=False, font=("Consolas", 10)
+            choices_frame,
+            height=4,
+            width=1,
+            exportselection=False,
+            font=MONO,
+            background=FIELD,
+            foreground=TEXT,
+            selectbackground=SELECTED,
+            selectforeground=TEXT,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=FOCUS,
         )
-        self.choices_scrollbar = ttk.Scrollbar(choices_frame, command=self.choices.yview)
+        self.choices_scrollbar = Scrollbar(choices_frame, command=self.choices.yview)
         self.choices.configure(yscrollcommand=self.choices_scrollbar.set)
         self.choices_scrollbar.pack(side="right", fill="y")
         self.choices.pack(side="left", fill="x", expand=True)
@@ -181,26 +231,11 @@ class SnmpConsoleWindow:
         self.choices.bind("<MouseWheel>", self._scroll_choices)
         self.choices.bind("<Button-4>", lambda _: self._scroll_choices_units(-1))
         self.choices.bind("<Button-5>", lambda _: self._scroll_choices_units(1))
-        output_frame = ttk.Frame(frame)
-        output_frame.pack(fill="both", expand=True)
-        self.output = tk.Text(
-            output_frame,
-            state="disabled",
-            wrap="none",
-            background="#152232",
-            foreground="#e3edf8",
-            font=("Consolas", 11),
-            padx=12,
-            pady=12,
-        )
-        vertical = ttk.Scrollbar(output_frame, command=self.output.yview)
-        horizontal = ttk.Scrollbar(output_frame, orient="horizontal", command=self.output.xview)
-        self.output.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        output_frame.columnconfigure(0, weight=1)
-        output_frame.rowconfigure(0, weight=1)
-        self.output.grid(row=0, column=0, sticky="nsew")
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal.grid(row=1, column=0, sticky="ew")
+        ttk.Label(
+            frame,
+            text="Enter — выполнить    Tab — вставить подсказку    ↑/↓ — история ввода",
+            style="Muted.TLabel",
+        ).grid(row=7, sticky="w", pady=(8, 0))
 
         for widget in (self.entry, self.choices, self.run_button, *self.template_buttons.values()):
             widget.bind("<Return>", self._submit_key)
@@ -224,9 +259,9 @@ class SnmpConsoleWindow:
         self._history.append(text)
         self._clear_input()
 
-    def _append(self, text: str) -> None:
+    def _append(self, text: str, tag: str = "") -> None:
         self.output.configure(state="normal")
-        self.output.insert("end", text + "\n")
+        self.output.insert("end", text + "\n", tag)
         if int(self.output.index("end-1c").split(".")[0]) > 1200:
             self.output.delete("1.0", "end-1000l")
         self.output.see("end")
@@ -252,6 +287,7 @@ class SnmpConsoleWindow:
             message = {
                 "starting": "Загрузка конфигурации и запуск",
                 "running": f"Эмулятор запущен · UDP {snapshot.address}",
+                "unavailable": "Устройство недоступно · SNMP-ответы подавлены",
                 "completed": "Сценарий завершён · последние значения доступны по SNMP",
                 "stopped": "Эмулятор остановлен · UDP-порт освобождён",
                 "error": f"Ошибка эмулятора: {snapshot.error}",
@@ -263,18 +299,30 @@ class SnmpConsoleWindow:
         ]
         self.snapshot = snapshot
         self.ready = ready
-        self.target.set(
-            f"Сеанс {snapshot.session} · SNMP v2c · UDP {snapshot.address}"
-            if ready
-            else "Эмулятор остановлен. Запустите его в главном окне."
-        )
+        self._show_target(snapshot, ready)
         self._update_run_button()
         self.cancel_button.configure(state="normal" if self.client.active else "disabled")
         if changed:
             self._update_suggestions()
 
+    def _show_target(self, snapshot: PanelSnapshot, ready: bool) -> None:
+        if snapshot.state == "unavailable":
+            target = f"Сеанс {snapshot.session} · UDP {snapshot.address} · ответы подавлены"
+            color = AMBER
+        elif ready:
+            target = f"Сеанс {snapshot.session} · SNMP v2c · UDP {snapshot.address}"
+            color = GREEN
+        else:
+            target, color = {
+                "starting": ("Эмулятор запускается…", MUTED),
+                "error": ("Ошибка эмулятора", RED),
+            }.get(snapshot.state, ("Запустите эмулятор в главном окне", MUTED))
+        if self.target.get() != target:
+            self.target.set(target)
+            self.target_label.configure(foreground=color)
+
     def _event(self, message: str) -> None:
-        self._append(f"[{datetime.now().astimezone():%Y-%m-%d %H:%M:%S %z}] {message}")
+        self._append(f"[{datetime.now().astimezone():%Y-%m-%d %H:%M:%S %z}] {message}", "event")
 
     def _update_run_button(self) -> None:
         text = self.command.get().strip()
@@ -284,9 +332,17 @@ class SnmpConsoleWindow:
     def _drain_output(self) -> None:
         while True:
             try:
-                self._append(self.client.output.get_nowait())
+                message = self.client.output.get_nowait()
             except queue.Empty:
                 break
+            tag = ""
+            if message.startswith("> "):
+                tag = "command"
+            elif message.startswith("Ошибка"):
+                tag = "error"
+            elif message.startswith(("SNMP v2c", "Завершено за")):
+                tag = "event"
+            self._append(message, tag)
 
     def template(self, operation: str) -> None:
         metrics = self.snapshot.metrics
@@ -372,7 +428,7 @@ class SnmpConsoleWindow:
         try:
             request = parse_request(text, self.snapshot.metrics)
         except ValueError as exc:
-            self._append(f"Ошибка команды: {exc}")
+            self._append(f"Ошибка команды: {exc}", "error")
             return
         host, port = self.snapshot.address.rsplit(":", 1)
         if self.client.start(request, host, int(port), self.snapshot.community):

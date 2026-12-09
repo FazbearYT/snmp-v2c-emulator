@@ -3,8 +3,9 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
+from . import gui_dialogs as messagebox
 from .config import AgentConfig, ConfigurationError
 from .config_editor import (
     EditorValidationError,
@@ -16,6 +17,20 @@ from .config_editor import (
 from .domain.oid import ObjectIdentifier
 from .domain.types import SnmpDataType
 from .gui_pair_dialog import PairDialog
+from .gui_theme import (
+    ACCENT_TEXT,
+    BG,
+    BORDER,
+    FIELD,
+    FOCUS,
+    MONO,
+    RED,
+    SELECTED,
+    TABLE_ALT,
+    TEXT,
+    apply_theme,
+)
+from .gui_widgets import Scrollbar, style_table_rows
 
 TEXT_TYPES = (SnmpDataType.OCTET_STRING, SnmpDataType.OBJECT_IDENTIFIER, SnmpDataType.IP_ADDRESS)
 RULE_FIELDS = {
@@ -40,36 +55,6 @@ def normalize_oid(value):
         return value
 
 
-class EditorNotebook(ttk.Notebook):
-    def __init__(self, parent: tk.Misc) -> None:
-        super().__init__(parent, style="Editor.TNotebook")
-        style = ttk.Style(self)
-        style.configure(
-            "Editor.TNotebook.Tab",
-            padding=(12, 6),
-            foreground="#24354b",
-            background="#e3eaf1",
-        )
-        style.map(
-            "Editor.TNotebook.Tab",
-            background=[("selected", "#304760"), ("active", "#d0deea")],
-            foreground=[("selected", "#ffffff")],
-            lightcolor=[("selected", "#304760")],
-            darkcolor=[("selected", "#304760")],
-            bordercolor=[("selected", "#304760")],
-        )
-        self.bind("<ButtonPress-1>", self._ignore_selected_tab)
-
-    def _ignore_selected_tab(self, event: tk.Event) -> str | None:
-        try:
-            clicked = self.index(f"@{event.x},{event.y}")
-        except tk.TclError:
-            return None
-        if clicked == self.index(self.select()):
-            return "break"
-        return None
-
-
 class Fields(ttk.Frame):
     def __init__(self, parent, side_by_side=False):
         super().__init__(parent)
@@ -83,11 +68,12 @@ class Fields(ttk.Frame):
         index = len(self.variables)
         row, column = (0, index) if self.side_by_side else (index, 0)
         self.columnconfigure(column, weight=1)
-        field = ttk.Frame(self, padding=(0, 0, 8 if self.side_by_side else 0, 5))
+        gap = 10 if self.side_by_side else 0
+        field = ttk.Frame(self, padding=(0, 0, gap, 7))
         field.grid(row=row, column=column, sticky="nsew")
         field.columnconfigure(0, weight=1)
         variable = tk.StringVar(self)
-        ttk.Label(field, text=label).grid(row=0, sticky="w")
+        ttk.Label(field, text=label, style="Muted.TLabel").grid(row=0, sticky="w", pady=(0, 3))
         if command:
             control = ttk.Button(field, textvariable=variable, command=command)
         elif choices or editable:
@@ -97,12 +83,21 @@ class Fields(ttk.Frame):
                 textvariable=variable,
                 values=choices,
                 state="normal" if editable else "readonly",
+                style="Mono.TCombobox" if name == "oid" else "TCombobox",
             )
         else:
-            control = ttk.Entry(field, width=15, textvariable=variable)
+            control = ttk.Entry(
+                field,
+                width=15,
+                textvariable=variable,
+                style="Mono.TEntry" if name in ("oid", "host", "port") else "TEntry",
+            )
         control.grid(row=1, sticky="ew")
-        error = ttk.Label(field, style="Error.TLabel", wraplength=240)
-        error.grid(row=2, sticky="w")
+        error = ttk.Label(field, style="Error.TLabel", wraplength=220)
+        error.grid(row=2, sticky="ew", pady=(3, 0))
+        field.bind(
+            "<Configure>", lambda event: error.configure(wraplength=max(1, event.width - gap))
+        )
         error.grid_remove()
         self.variables[name] = variable
         self.controls[name] = control
@@ -122,6 +117,7 @@ class Fields(ttk.Frame):
         if label is None:
             return False
         label.configure(text=message)
+        self.controls[name].state(["invalid" if message else "!invalid"])
         if message:
             label.grid()
         else:
@@ -162,22 +158,53 @@ class RowsForm(ttk.Frame):
             selectmode="browse",
         )
         for name, title, width in columns:
-            self.tree.heading(name, text=title)
-            self.tree.column(name, width=width, minwidth=38)
+            self.tree.heading(name, text=title, anchor="w")
+            self.tree.column(name, width=width, minwidth=width)
         self.tree.grid(row=0, column=0, sticky="nsew")
-        self.tree.tag_configure("invalid", foreground="#a32727")
-        scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scrollbar.set)
+        style_table_rows(self.tree)
+        self.tree.tag_configure("odd", background=TABLE_ALT)
+        self.tree.tag_configure("invalid", foreground=RED)
+        vertical = Scrollbar(table, orient="vertical", command=self.tree.yview)
+        horizontal = Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
         self.tree.bind("<<TreeviewSelect>>", self._select)
         toolbar = ttk.Frame(table)
-        toolbar.grid(row=1, column=0, sticky="w", pady=(5, 0))
+        toolbar.grid(row=2, column=0, sticky="w", pady=(7, 0))
         ttk.Button(toolbar, text="Добавить", command=self.add).pack(side="left")
         self.remove_button = ttk.Button(toolbar, text="Удалить", command=self.remove)
         self.remove_button.pack(side="left", padx=(6, 0))
 
-        self.fields = Fields(self, side_by_side="mode" in defaults)
-        self.fields.grid(row=0, column=1, sticky="new")
+        self.field_panel = ttk.Frame(self)
+        self.field_panel.grid(row=0, column=1, sticky="nsew")
+        self.field_panel.columnconfigure(0, weight=1)
+        self.field_panel.rowconfigure(0, weight=1)
+        self.field_canvas = tk.Canvas(
+            self.field_panel,
+            background=BG,
+            width=1,
+            height=1,
+            highlightthickness=0,
+        )
+        self.field_canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar = Scrollbar(self.field_panel, command=self.field_canvas.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.field_canvas.configure(yscrollcommand=scrollbar.set)
+        self.fields = Fields(self.field_canvas, side_by_side="mode" in defaults)
+        field_content = self.field_canvas.create_window((0, 0), anchor="nw", window=self.fields)
+        self.field_canvas.bind(
+            "<Configure>",
+            lambda event: self.field_canvas.itemconfigure(field_content, width=event.width),
+        )
+        self.fields.bind(
+            "<Configure>",
+            lambda event: self.field_canvas.configure(
+                scrollregion=(0, 0, event.width, event.height)
+            ),
+        )
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.field_canvas.bind(event, self._scroll_fields)
         for name, title, choices in fields:
             variable = self.fields.add(
                 name,
@@ -186,8 +213,11 @@ class RowsForm(ttk.Frame):
                 editable=name == "oid" and oid_choices is not None,
                 command=self._edit_values if name == "values" else None,
             )
+            control = self.fields.controls[name]
+            control.bind("<FocusIn>", self._reveal_field, add=True)
+            for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                control.bind(event, self._scroll_fields)
             if name == "oid" and oid_choices is not None:
-                control = self.fields.controls[name]
                 control.configure(
                     postcommand=lambda widget=control: widget.configure(values=oid_choices())
                 )
@@ -197,7 +227,29 @@ class RowsForm(ttk.Frame):
                 )
         self.error_label = ttk.Label(self, style="Error.TLabel", wraplength=700)
         self.error_label.grid(row=1, column=0, columnspan=2, sticky="w")
+        self.bind(
+            "<Configure>",
+            lambda event: self.error_label.configure(wraplength=max(1, event.width)),
+        )
         self.set_rows([])
+
+    def _scroll_fields(self, event):
+        if self.field_canvas.yview() != (0.0, 1.0):
+            direction = -1 if event.num == 4 or event.delta > 0 else 1
+            self.field_canvas.yview_scroll(direction * max(1, abs(event.delta) // 120), "units")
+            return "break"
+        return None
+
+    def _reveal_field(self, event):
+        control = event.widget
+        top = control.master.winfo_y() + control.winfo_y()
+        bottom = top + control.winfo_height()
+        visible_top = self.field_canvas.canvasy(0)
+        height = self.field_canvas.winfo_height()
+        if top < visible_top:
+            self.field_canvas.yview_moveto(top / self.fields.winfo_height())
+        elif bottom > visible_top + height:
+            self.field_canvas.yview_moveto((bottom - height) / self.fields.winfo_height())
 
     def destroy(self):
         for key, trace in self.traces.items():
@@ -261,11 +313,12 @@ class RowsForm(ttk.Frame):
         self.current = index
         self._show_rule_fields()
         if index is not None:
-            self.fields.grid()
+            self.field_panel.grid()
+            self.field_canvas.yview_moveto(0)
             for key, message in self.row_errors.get(index, {}).items():
                 self.fields.error(key, message)
         else:
-            self.fields.grid_remove()
+            self.field_panel.grid_remove()
 
     def _show_rule_fields(self):
         if "type" not in self.fields.variables or "values" not in self.fields.variables:
@@ -285,11 +338,13 @@ class RowsForm(ttk.Frame):
 
     def _update_row(self, index):
         row = self.rows[index]
-        self.tree.item(
-            str(index),
-            values=[row[name] for name, _, _ in self.columns],
-            tags=("invalid",) if index in self.row_errors else (),
-        )
+        item = str(index)
+        tags = [tag for tag in self.tree.item(item, "tags") if tag == "hover"]
+        if index % 2:
+            tags.append("odd")
+        if index in self.row_errors:
+            tags.append("invalid")
+        self.tree.item(item, values=[row[name] for name, _, _ in self.columns], tags=tags)
 
     def _edit_values(self):
         if self.current is None:
@@ -298,15 +353,39 @@ class RowsForm(ttk.Frame):
         dialog = tk.Toplevel(self)
         dialog.title("Значения последовательности")
         dialog.transient(self.winfo_toplevel())
-        frame = ttk.Frame(dialog, padding=12)
+        dialog.configure(background=BG)
+        dialog.minsize(440, 265)
+        frame = ttk.Frame(dialog, padding=18)
         frame.pack(fill="both", expand=True)
-        items = tk.Listbox(frame, height=7, width=40, exportselection=False)
+        ttk.Label(frame, text="Значения последовательности", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 10)
+        )
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill="both", expand=True)
+        items = tk.Listbox(
+            list_frame,
+            height=7,
+            width=34,
+            exportselection=False,
+            font=MONO,
+            background=FIELD,
+            foreground=TEXT,
+            selectbackground=SELECTED,
+            selectforeground=TEXT,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=FOCUS,
+        )
+        vertical = Scrollbar(list_frame, orient="vertical", command=items.yview)
+        items.configure(yscrollcommand=vertical.set)
+        vertical.pack(side="right", fill="y")
         items.pack(fill="both", expand=True)
         values = list(row["values"])
         for value in values:
             items.insert("end", value)
-        entry = ttk.Entry(frame)
-        entry.pack(fill="x", pady=6)
+        entry = ttk.Entry(frame, style="Mono.TEntry")
+        entry.pack(fill="x", pady=8)
 
         def select_value(_event):
             if items.curselection():
@@ -344,10 +423,11 @@ class RowsForm(ttk.Frame):
             ("Добавить", add_value),
             ("Изменить", change_value),
             ("Удалить", delete_value),
-            ("Готово", done),
         ):
-            ttk.Button(toolbar, text=text, command=command).pack(side="left", padx=(0, 4))
+            ttk.Button(toolbar, text=text, command=command).pack(side="left", padx=(0, 6))
+        ttk.Button(toolbar, text="Готово", command=done, style="Accent.TButton").pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.grab_set()
         entry.focus_set()
         self.wait_window(dialog)
@@ -379,8 +459,9 @@ class ConfigEditor:
     ) -> None:
         self.window = tk.Toplevel(parent)
         self.window.title("SNMP · Редактор конфигураций")
-        self.window.geometry("990x740")
-        self.window.minsize(800, 670)
+        self.window.geometry("1020x740")
+        self.window.minsize(840, 640)
+        apply_theme(self.window)
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.paths = None
@@ -389,31 +470,52 @@ class ConfigEditor:
         self.on_saved = on_saved
         self.source = tk.StringVar(self.window)
         self.status = tk.StringVar(self.window)
+        ttk.Style(self.window).configure("EditorSuccess.TLabel", foreground=ACCENT_TEXT)
 
-        frame = ttk.Frame(self.window, padding=18)
+        frame = ttk.Frame(self.window, padding=(22, 18))
         frame.pack(fill="both", expand=True)
-        toolbar = ttk.Frame(frame)
-        toolbar.pack(fill="x", pady=(0, 10))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        header = ttk.Frame(frame)
+        header.grid(row=0, sticky="ew")
+        ttk.Label(header, text="Редактор конфигураций", style="Title.TLabel").pack(side="left")
+        toolbar = ttk.Frame(header)
+        toolbar.pack(side="right")
         ttk.Button(toolbar, text="Новая пара", command=self.new).pack(side="left")
-        ttk.Button(toolbar, text="Открыть пару…", command=self.open).pack(side="left", padx=8)
-        ttk.Label(toolbar, textvariable=self.source).pack(side="left", padx=6)
+        ttk.Button(toolbar, text="Открыть пару…", command=self.open).pack(side="left", padx=(8, 0))
+        source_row = ttk.Frame(frame)
+        source_row.grid(row=1, sticky="ew", pady=(10, 14))
+        ttk.Label(source_row, text="Пара JSON", style="Muted.TLabel").pack(
+            side="left", padx=(0, 10)
+        )
+        ttk.Entry(source_row, textvariable=self.source, state="readonly", style="Mono.TEntry").pack(
+            side="left",
+            fill="x",
+            expand=True,
+        )
 
         footer = ttk.Frame(frame)
-        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        footer.grid(row=3, sticky="ew", pady=(10, 0))
         actions = ttk.Frame(footer)
         actions.pack(side="bottom", fill="x")
         ttk.Button(actions, text="Проверить", command=self.validate).pack(side="left")
-        ttk.Button(actions, text="Сохранить для запуска…", command=self.save).pack(
-            side="left", padx=8
+        ttk.Button(
+            actions, text="Сохранить для запуска…", command=self.save, style="Accent.TButton"
+        ).pack(
+            side="right",
         )
-        ttk.Button(actions, text="Закрыть", command=self.close).pack(side="right")
-        self.status_label = ttk.Label(footer, textvariable=self.status, wraplength=900)
-        self.status_label.pack(anchor="w", pady=(0, 6))
+        ttk.Button(actions, text="Закрыть", command=self.close).pack(side="right", padx=(0, 8))
+        self.status_label = ttk.Label(footer, textvariable=self.status, wraplength=770)
+        self.status_label.pack(fill="x", pady=(0, 6))
+        footer.bind(
+            "<Configure>",
+            lambda event: self.status_label.configure(wraplength=max(1, event.width)),
+        )
 
-        self.tabs = EditorNotebook(frame)
-        self.tabs.pack(fill="both", expand=True)
-        self.device_tab = ttk.Frame(self.tabs, padding=12)
-        self.scenario_tab = ttk.Frame(self.tabs, padding=12)
+        self.tabs = ttk.Notebook(frame)
+        self.tabs.grid(row=2, sticky="nsew")
+        self.device_tab = ttk.Frame(self.tabs, padding=(9, 8, 9, 8))
+        self.scenario_tab = ttk.Frame(self.tabs, padding=(9, 8, 9, 8))
         self.tabs.add(self.device_tab, text="Устройство")
         self.tabs.add(self.scenario_tab, text="Сценарий")
         self._build_device()
@@ -426,19 +528,25 @@ class ConfigEditor:
         self.window.grab_set()
 
     def _build_device(self):
-        agent_box = ttk.LabelFrame(self.device_tab, text="Параметры агента", padding=8)
-        agent_box.pack(fill="x", pady=(0, 8))
+        agent_box = ttk.Frame(self.device_tab)
+        agent_box.pack(fill="x", pady=(0, 13))
+        ttk.Label(agent_box, text="Параметры агента", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 8)
+        )
         self.agent = Fields(agent_box, side_by_side=True)
         self.agent.pack(fill="x")
         self.agent.add("host", "Адрес IPv4")
         self.agent.add("port", "Порт UDP")
         self.agent.add("community", "Community")
 
-        metrics_box = ttk.LabelFrame(self.device_tab, text="Метрики устройства", padding=8)
+        metrics_box = ttk.Frame(self.device_tab)
         metrics_box.pack(fill="both", expand=True)
+        ttk.Label(metrics_box, text="Метрики устройства", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 8)
+        )
         self.metrics = RowsForm(
             metrics_box,
-            (("name", "Название", 122), ("oid", "OID", 178), ("initial", "Начальное", 85)),
+            (("name", "Название", 202), ("oid", "OID", 178), ("initial", "Начальное", 118)),
             (
                 ("name", "Название метрики", ()),
                 ("oid", "OID", ()),
@@ -451,10 +559,11 @@ class ConfigEditor:
         self.metrics.pack(fill="both", expand=True)
 
     def _build_scenario(self):
-        settings = ttk.LabelFrame(
-            self.scenario_tab, text="Время и доступность устройства", padding=8
+        settings = ttk.Frame(self.scenario_tab)
+        settings.pack(fill="x", pady=(0, 13))
+        ttk.Label(settings, text="Время и доступность", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 8)
         )
-        settings.pack(fill="x", pady=(0, 8))
         self.times = Fields(settings, side_by_side=True)
         self.times.pack(fill="x")
         self.times.add("duration", "Длительность, с")
@@ -466,15 +575,15 @@ class ConfigEditor:
             text="Полная недоступность",
             variable=self.outage_enabled,
             command=self._show_outage,
-        ).pack(anchor="w")
+        ).pack(anchor="w", pady=(2, 6))
         self.outage = Fields(settings, side_by_side=True)
         self.outage.add("at", "Начало недоступности, с")
         self.outage.add("duration", "Длительность недоступности, с")
 
-        sections = EditorNotebook(self.scenario_tab)
+        sections = ttk.Notebook(self.scenario_tab)
         sections.pack(fill="both", expand=True)
-        rules_tab = ttk.Frame(sections, padding=8)
-        modes_tab = ttk.Frame(sections, padding=8)
+        rules_tab = ttk.Frame(sections, padding=(6, 6, 6, 6))
+        modes_tab = ttk.Frame(sections, padding=(6, 6, 6, 6))
         sections.add(rules_tab, text="Изменения метрик")
         sections.add(modes_tab, text="Доступность OID")
         self.scenario_sections = sections
@@ -507,9 +616,9 @@ class ConfigEditor:
         self.rules.pack(fill="both", expand=True)
         ttk.Label(
             modes_tab,
-            text="Режим ответа действует с запуска до остановки эмулятора. "
-            "Временной интервал для отдельного OID не задаётся.",
+            text="Режим ответа отдельного OID действует весь прогон.",
             wraplength=560,
+            style="Muted.TLabel",
         ).pack(fill="x", pady=(0, 8))
         self.modes = RowsForm(
             modes_tab,
@@ -639,6 +748,7 @@ class ConfigEditor:
             self._show_errors(exc)
             return None
         self.status.set("Конфигурация корректна.")
+        self.status_label.configure(style="EditorSuccess.TLabel")
         return documents
 
     def _discard_changes(self, parent=None):

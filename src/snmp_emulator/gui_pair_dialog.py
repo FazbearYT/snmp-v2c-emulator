@@ -3,10 +3,13 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
+from . import gui_dialogs as messagebox
 from .config import ConfigurationError
 from .config_editor import read_device, read_scenario
+from .gui_theme import BORDER, FOCUS, RED, SURFACE, apply_theme
+from .gui_widgets import PathEntry, Scrollbar
 
 
 class PairDialog(tk.Toplevel):
@@ -26,25 +29,28 @@ class PairDialog(tk.Toplevel):
         self.previous_grab = self.grab_current()
         self.paths = [tk.StringVar(self, value=str(path) if path else "") for path in paths]
         self.roles = ("Устройство", "Сценарий")
-        self.title("Сохранить пару JSON" if saving else "Открыть пару JSON")
+        heading = "Сохранить пару JSON" if saving else "Открыть пару JSON"
+        self.title(heading)
+        apply_theme(self)
         self.transient(parent)
         self.resizable(True, False)
         self.minsize(630, 0)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda _event: self.close())
 
-        frame = ttk.Frame(self, padding=16)
+        frame = ttk.Frame(self, padding=18)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
-        if not saving:
-            ttk.Label(
-                frame, text="Устройство содержит метрики, сценарий задаёт их поведение."
-            ).grid(row=0, columnspan=3, sticky="w", pady=(0, 10))
+        ttk.Label(frame, text=heading, style="Section.TLabel").grid(
+            row=0, columnspan=3, sticky="w", pady=(0, 10)
+        )
         self.entries = []
         for index, (role, path) in enumerate(zip(self.roles, self.paths, strict=True)):
             row = index + 1
-            ttk.Label(frame, text=role).grid(row=row, column=0, sticky="w", padx=(0, 12))
-            entry = ttk.Entry(frame, textvariable=path, state="readonly")
+            ttk.Label(frame, text=role, style="Muted.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 12)
+            )
+            entry = PathEntry(frame, path)
             entry.grid(row=row, column=1, sticky="ew", pady=4)
             self.entries.append(entry)
             browse = ttk.Button(frame, text="Обзор…", command=lambda i=index: self.browse(i))
@@ -53,15 +59,18 @@ class PairDialog(tk.Toplevel):
                 browse.focus_set()
 
         actions = ttk.Frame(frame)
-        actions.grid(row=3, columnspan=3, sticky="ew", pady=(8, 0))
-        ttk.Button(actions, text="Отмена", command=self.close).pack(side="right")
+        actions.grid(row=4, columnspan=3, sticky="ew", pady=(14, 0))
         self.confirm_button = ttk.Button(
-            actions, text="Сохранить" if saving else "Открыть", command=self.confirm
+            actions,
+            text="Сохранить" if saving else "Открыть",
+            command=self.confirm,
+            style="Accent.TButton",
         )
-        self.confirm_button.pack(side="right", padx=(0, 8))
+        self.confirm_button.pack(side="right")
+        ttk.Button(actions, text="Отмена", command=self.close).pack(side="right", padx=(0, 8))
 
         self.details = ttk.Frame(frame)
-        self.details.grid(row=4, columnspan=3, sticky="ew", pady=(10, 0))
+        self.details.grid(row=3, columnspan=3, sticky="ew", pady=(10, 0))
         self.details.columnconfigure(0, weight=1)
         self.error = tk.Text(
             self.details,
@@ -69,11 +78,18 @@ class PairDialog(tk.Toplevel):
             width=1,
             wrap="word",
             font=ttk.Style(self).lookup("TLabel", "font"),
-            foreground="#a32727",
+            foreground=RED,
+            background=SURFACE,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=FOCUS,
+            padx=10,
+            pady=6,
             state="disabled",
         )
         self.error.grid(row=0, column=0, sticky="ew")
-        scrollbar = ttk.Scrollbar(self.details, orient="vertical", command=self.error.yview)
+        scrollbar = Scrollbar(self.details, orient="vertical", command=self.error.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.error.configure(yscrollcommand=scrollbar.set)
         self.details.grid_remove()
@@ -85,17 +101,12 @@ class PairDialog(tk.Toplevel):
         top = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.winfo_height()) // 3)
         self.geometry(f"+{left}+{top}")
         self.grab_set()
-        self.scroll_paths()
 
     def refresh(self, *_args: str) -> None:
         self.details.grid_remove()
         self.confirm_button.state(
             ["!disabled"] if all(p.get() for p in self.paths) else ["disabled"]
         )
-
-    def scroll_paths(self) -> None:
-        for entry in self.entries:
-            entry.xview_moveto(1)
 
     def browse(self, index: int) -> None:
         current = self.paths[index].get()
@@ -130,7 +141,6 @@ class PairDialog(tk.Toplevel):
                 self.show_error(f"{exc}{previous}")
                 return
         self.paths[index].set(chosen)
-        self.scroll_paths()
 
     def confirm(self) -> None:
         device, scenario = (Path(value.get()) for value in self.paths)
@@ -155,6 +165,7 @@ class PairDialog(tk.Toplevel):
         self.error.configure(state="normal")
         self.error.delete("1.0", "end")
         self.error.insert("1.0", message)
+        self.error.see("1.0")
         self.error.configure(state="disabled")
 
     def close(self) -> None:
