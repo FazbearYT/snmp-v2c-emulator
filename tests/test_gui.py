@@ -14,6 +14,7 @@ tk = pytest.importorskip("tkinter")
 ttk = pytest.importorskip("tkinter.ttk")
 
 from snmp_emulator.application import build_store  # noqa: E402
+from snmp_emulator.domain.types import SnmpDataType  # noqa: E402
 from snmp_emulator.gui import PROFILES, EmulatorPanel  # noqa: E402
 from snmp_emulator.gui_controller import PanelSnapshot  # noqa: E402
 from snmp_emulator.json_config import load_json_config  # noqa: E402
@@ -82,7 +83,7 @@ def test_window_controls_real_application(window):
     pump_until(root, lambda: bool(panel.table.get_children()))
     assert len(panel.table.get_children()) == 5
     assert str(panel.start_button["state"]) == "disabled"
-    assert "UDP" in panel.details.get()
+    assert panel.address.get().startswith("127.0.0.1:")
     pump_until(root, lambda: len(panel._history) > 1)
     assert panel.chart.find_all()
     panel.stop()
@@ -118,7 +119,7 @@ def test_compact_panel_scrolls_to_chart_and_keeps_table_scrolling_separate(windo
     table_scrollbar.event_generate("<MouseWheel>", delta=-120)
     panel.metric_picker.event_generate("<MouseWheel>", delta=-120)
     assert canvas.yview()[0] == 0
-    panel.error_label.event_generate("<MouseWheel>", delta=-120)
+    panel.error_frame.event_generate("<MouseWheel>", delta=-120)
     assert canvas.yview()[0] > 0
 
     canvas.yview_moveto(0)
@@ -127,8 +128,8 @@ def test_compact_panel_scrolls_to_chart_and_keeps_table_scrolling_separate(windo
     assert canvas.yview()[0] > 0
     canvas.yview_moveto(1)
     root.update_idletasks()
-    caption_bottom = panel.chart_caption.winfo_rooty() + panel.chart_caption.winfo_height()
-    assert caption_bottom <= canvas.winfo_rooty() + canvas.winfo_height()
+    monitor_bottom = panel.monitor.winfo_rooty() + panel.monitor.winfo_height()
+    assert monitor_bottom <= canvas.winfo_rooty() + canvas.winfo_height()
 
     panel.error.set("")
     panel._show_report(PanelSnapshot())
@@ -152,7 +153,9 @@ def test_window_reports_file_error_and_keeps_responsive(window):
     assert not panel.error.get()
 
 
-def test_window_identifies_invalid_scenario_field_and_runs_after_correction(window, tmp_path):
+def test_window_identifies_invalid_scenario_field_and_runs_after_correction(
+    window, tmp_path, monkeypatch
+):
     root, panel = window
     scenario = tmp_path / "custom-scenario.json"
     original = json.loads((panel._examples / "stable.json").read_text(encoding="utf-8"))
@@ -161,8 +164,15 @@ def test_window_identifies_invalid_scenario_field_and_runs_after_correction(wind
     panel.start()
     pump_until(root, lambda: bool(panel.error.get()))
 
-    assert str(scenario) in panel.error_label.cget("text")
-    assert "custom_label:" in panel.error_label.cget("text")
+    messages = []
+    monkeypatch.setattr(
+        "snmp_emulator.gui.messagebox.showerror",
+        lambda title, message, **kwargs: messages.append(message),
+    )
+    assert panel.error_frame.winfo_manager() == "grid"
+    panel._open_error()
+    assert str(scenario) in messages[0]
+    assert "custom_label:" in messages[0]
     assert not panel.table.get_children()
 
     scenario.write_text(json.dumps(original), encoding="utf-8")
@@ -177,7 +187,8 @@ def test_switch_from_numeric_to_string_metrics_keeps_panel_responsive(window, tm
     pump_until(root, lambda: panel.metric_picker.current() >= 0)
     panel.stop()
     pump_until(root, lambda: bool(panel.report_path.get()))
-    assert "время работы" in panel.details.get()
+    assert panel.device_state.get() == "Остановлено"
+    assert panel.uptime.get().endswith(" с")
 
     device_path = Path(panel.device.get())
     device = json.loads(device_path.read_text(encoding="utf-8"))
@@ -373,11 +384,43 @@ def test_scenario_time_is_separate_from_emulator_uptime(window):
     _, panel = window
     device, scenario = panel.selected_paths()
     metrics = build_store(load_json_config(device, scenario)).snapshot()
-    panel._show_metrics(
-        PanelSnapshot(metrics=metrics, elapsed=25.6, duration=20, state="completed")
+    panel._show_connection(
+        PanelSnapshot(
+            metrics=metrics, elapsed=25.6, duration=20, state="completed", address="127.0.0.1:1161"
+        )
     )
-    assert "сценарий: 20.0 / 20 с" in panel.details.get()
-    assert "эмулятор работает: 25.6 с" in panel.details.get()
+    assert panel.scenario_time.get() == "20.0 / 20 с"
+    assert panel.uptime.get() == "25.6 с"
+
+
+def test_chart_handles_counter64_values_with_a_small_difference(window):
+    _, panel = window
+    metric = build_store(load_json_config(*panel.selected_paths())).snapshot()[0]
+    metric = replace(metric, name="packets", data_type=SnmpDataType.COUNTER64, value=2**64 - 2)
+    panel._show_metrics(PanelSnapshot(metrics=(metric,), elapsed=0.1))
+    panel._show_metrics(PanelSnapshot(metrics=(replace(metric, value=2**64 - 1),), elapsed=0.2))
+    assert panel.chart.find_withtag("series")
+    assert panel.chart_value.get() == str(2**64 - 1)
+
+
+def test_redesigned_profile_selector_and_monitor_stay_in_sync(window):
+    root, panel = window
+    panel.mode.set("preset")
+    panel._change_mode()
+    profile = next(name for name in PROFILES if "Деградация" in name)
+    panel.profiles.current(tuple(PROFILES).index(profile))
+    panel.profiles.event_generate("<<ComboboxSelected>>")
+    assert panel.profile.get() == profile
+    device, scenario = panel.selected_paths()
+    assert panel.preset_device.get() == device.name
+    assert panel.preset_scenario.get() == scenario.name
+
+    metrics = build_store(load_json_config(device, scenario)).snapshot()
+    panel._show_metrics(PanelSnapshot(metrics=metrics, elapsed=0.1))
+    panel.table.selection_set("temperature")
+    root.update()
+    assert panel.selected_metric.get() == "Температура"
+    assert panel.chart_value.get() == "35 °C"
 
 
 def test_clear_input_preserves_output_and_command_history(window):

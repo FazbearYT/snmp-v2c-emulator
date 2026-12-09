@@ -321,7 +321,7 @@ def test_scenario_fields_remain_reachable_with_errors_in_small_window(window):
     editor = panel.editor
     editor.window.transient("")
     editor.window.deiconify()
-    editor.window.geometry("800x670")
+    editor.window.geometry("800x640")
     editor.times.variables["duration"].set("-1")
     editor.times.variables["update_interval"].set("0")
     editor.outage_enabled.set(True)
@@ -338,6 +338,10 @@ def test_scenario_fields_remain_reachable_with_errors_in_small_window(window):
     viewport = editor.rules.field_canvas
     value = editor.rules.fields.controls["value"]
     assert viewport.yview()[1] < 1
+    editor.rules.fields.errors["oid"].event_generate("<MouseWheel>", delta=-120)
+    root.update()
+    assert viewport.yview()[0] > 0
+    viewport.yview_moveto(0)
     value.event_generate("<FocusIn>")
     root.update()
 
@@ -345,4 +349,8 @@ def test_scenario_fields_remain_reachable_with_errors_in_small_window(window):
     assert value.winfo_rooty() >= viewport.winfo_rooty()
     assert value.winfo_rooty() + value.winfo_height() <= (
         viewport.winfo_rooty() + viewport.winfo_height()
+    )
+    assert value.winfo_rootx() >= viewport.winfo_rootx()
+    assert value.winfo_rootx() + value.winfo_width() <= (
+        viewport.winfo_rootx() + viewport.winfo_width()
     )
