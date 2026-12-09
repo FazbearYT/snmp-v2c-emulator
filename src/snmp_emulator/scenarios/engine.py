@@ -114,13 +114,19 @@ class ScenarioEngine:
         if self._started_at is None:
             self.start()
         elapsed = decimal_number(self.clock.now()) - self._started_at
-        completed = self.duration is not None and elapsed >= decimal_number(self.duration)
-        if self.duration is not None:
-            elapsed = min(elapsed, decimal_number(self.duration))
-            tick_index, _ = decimal_divmod(elapsed, decimal_number(self.tick_interval))
-            elapsed = tick_index * decimal_number(self.tick_interval)
-        self._apply_tick(elapsed)
-        return completed
+        return self._advance(elapsed) is None
+
+    def _advance(self, elapsed: Decimal) -> Decimal | None:
+        interval = decimal_number(self.tick_interval)
+        duration = decimal_number(self.duration) if self.duration is not None else None
+        tick_elapsed = elapsed if duration is None else min(elapsed, duration)
+        tick_index, _ = decimal_divmod(tick_elapsed, interval)
+        scheduled_elapsed = tick_index * interval
+        self._apply_tick(tick_elapsed if duration is None else scheduled_elapsed)
+        next_elapsed = scheduled_elapsed + interval
+        if duration is None:
+            return next_elapsed
+        return min(next_elapsed, duration) if elapsed < duration else None
 
     def apply_initial_tick(self) -> None:
         self.start()
@@ -178,12 +184,9 @@ class ScenarioEngine:
         if self._started_at is None:
             raise RuntimeError("scenario clock has not been started")
         while True:
-            if self.tick():
-                return
             elapsed = decimal_number(self.clock.now()) - self._started_at
-            tick_index, _ = decimal_divmod(elapsed, decimal_number(self.tick_interval))
-            next_elapsed = (tick_index + 1) * decimal_number(self.tick_interval)
-            if self.duration is not None:
-                next_elapsed = min(next_elapsed, decimal_number(self.duration))
+            next_elapsed = self._advance(elapsed)
+            if next_elapsed is None:
+                return
             delay = self._started_at + next_elapsed - decimal_number(self.clock.now())
             await asyncio.sleep(max(0.0, float(delay)))
