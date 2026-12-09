@@ -20,6 +20,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
 from pysnmp.smi import exval
 
 from snmp_emulator import gui_controller
+from snmp_emulator.adapters.pysnmp_agent import ManagedUdpTransport
 from snmp_emulator.gui_controller import PanelController, examples_directory
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -145,6 +146,22 @@ def test_stop_at_readiness_preserves_endpoint_and_metrics(controller, profile, m
     assert snapshot.community == "public"
     assert snapshot.duration == 0.2
     assert snapshot.metrics
+
+
+def test_panel_counts_scenario_time_before_transport_readiness(controller, profile, monkeypatch):
+    transport_wait = ManagedUdpTransport.wait_ready
+
+    async def delayed_transport_ready(transport):
+        await transport_wait(transport)
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr(ManagedUdpTransport, "wait_ready", delayed_transport_ready)
+    controller.start(*profile[:2])
+    wait_until(lambda: controller.snapshot().state == "completed")
+
+    snapshot = controller.snapshot()
+    assert snapshot.elapsed >= snapshot.duration
+    assert snapshot.metrics[0].value == 45
 
 
 def test_configuration_error_and_recovery(controller, profile):

@@ -5,7 +5,6 @@ import contextlib
 import logging
 import sysconfig
 import threading
-import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -137,6 +136,7 @@ class PanelController:
             self._publish(state="stopped")
 
     async def _observe(self, application: EmulatorApplication) -> None:
+        loop = asyncio.get_running_loop()
         task = asyncio.create_task(application.run())
         ready = asyncio.create_task(application.started.wait())
         started_at = None
@@ -148,7 +148,9 @@ class PanelController:
                     await task
                     raise RuntimeError("Эмулятор завершился до запуска")
                 await asyncio.wait((task, ready), timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
-            started_at = time.monotonic()
+            started_at = application.scenario_started_at
+            if started_at is None:
+                raise RuntimeError("Эмулятор сообщил о готовности до начала сценария")
             config = application.config
             self._publish(
                 duration=config.duration,
@@ -159,7 +161,7 @@ class PanelController:
                 if task.done():
                     await task
                     raise RuntimeError("Эмулятор неожиданно завершился")
-                elapsed = time.monotonic() - started_at
+                elapsed = loop.time() - started_at
                 completed = application.scenario_completed
                 self._publish(
                     state=(
@@ -172,7 +174,7 @@ class PanelController:
                 )
                 await asyncio.sleep(0.1)
         finally:
-            elapsed = None if started_at is None else time.monotonic() - started_at
+            elapsed = None if started_at is None else loop.time() - started_at
             ready.cancel()
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

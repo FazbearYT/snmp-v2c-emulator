@@ -44,6 +44,7 @@ class EmulatorApplication:
         self.saved_report_path: Path | None = None
         self.stats = RunStatistics()
         self.scenario_completed = False
+        self.scenario_started_at: float | None = None
         self.started = asyncio.Event()
         self._running = False
         self.store = build_store(config)
@@ -102,6 +103,7 @@ class EmulatorApplication:
             self.store.update(metric.name, metric.initial)
         self._running = True
         self.scenario_completed = False
+        self.scenario_started_at = None
         self.stats = RunStatistics()
         self.agent.request_counters = self.stats.requests
         self.report = None
@@ -119,6 +121,7 @@ class EmulatorApplication:
 
                 def prepare_agent() -> None:
                     started_at = loop.time()
+                    self.scenario_started_at = started_at
                     self.scenario_engine.apply_initial_tick()
                     if outage is not None:
                         elapsed = loop.time() - started_at
