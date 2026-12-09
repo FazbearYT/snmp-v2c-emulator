@@ -1,6 +1,5 @@
 import gc
 import json
-import os
 import sys
 import time
 from dataclasses import replace
@@ -18,20 +17,6 @@ from snmp_emulator.domain.types import SnmpDataType  # noqa: E402
 from snmp_emulator.gui import PROFILES, EmulatorPanel  # noqa: E402
 from snmp_emulator.gui_controller import PanelSnapshot  # noqa: E402
 from snmp_emulator.json_config import load_json_config  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def desktop():
-    gc.collect()
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        if os.environ.get("SNMP_GUI_REQUIRED") == "1":
-            raise
-        pytest.skip(f"Graphical session required: {exc}")
-    root.withdraw()
-    yield root
-    root.destroy()
 
 
 @pytest.fixture

@@ -1,7 +1,6 @@
 import json
 
 from installed_smoke import reserve_udp_port
-from test_gui import desktop as desktop
 from test_gui import pump_until, tk
 from test_gui import window as window
 
