@@ -13,7 +13,7 @@ from .application import EmulatorApplication
 from .config import ConfigurationError, load_config
 from .json_config import load_json_config
 from .logging_config import configure_logging
-from .run_report import default_report_path
+from .run_report import default_report_path, validate_report_destination
 
 LOGGER = logging.getLogger(__name__)
 
@@ -101,6 +101,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ):
                 LOGGER.error("report destination must differ from input configuration: %s", path)
                 return 2
+        validate_report_destination(destination)
         application = EmulatorApplication(config)
         if hasattr(application, "configure_report"):
             application.configure_report(scenario_id=source.stem, path=path)

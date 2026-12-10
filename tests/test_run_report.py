@@ -5,20 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import socket
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from pyasn1.codec.ber import encoder
+from pyasn1.codec.ber import decoder, encoder
 from pysnmp.proto import rfc1902
 from pysnmp.proto.api import v2c
 
+from snmp_emulator.adapters.pysnmp_agent import ManagedUdpTransport
 from snmp_emulator.application import EmulatorApplication
 from snmp_emulator.json_config import DeviceConfig, ScenarioDocument, bind_config
 from snmp_emulator.run_report import (
     RequestCounters,
     RunStatistics,
     build_report,
+    default_report_path,
     save_report,
     utc_now,
 )
@@ -32,7 +36,7 @@ def reserve_port() -> int:
         return sock.getsockname()[1]
 
 
-def configuration(*, port: int | None = None, duration: float = 0.3):
+def configuration(*, port: int | None = None, duration: float = 0.3, constant_value: int = 15):
     device = DeviceConfig.model_validate(
         {
             "agent": {
@@ -47,7 +51,7 @@ def configuration(*, port: int | None = None, duration: float = 0.3):
         {
             "duration": duration,
             "update_interval": 0.05,
-            "rules": [{"type": "constant", "oid": OID, "value": 15}],
+            "rules": [{"type": "constant", "oid": OID, "value": constant_value}],
         }
     )
     return bind_config(device, scenario)
@@ -77,6 +81,37 @@ async def terminate(task: asyncio.Task) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+async def test_first_udp_response_includes_initial_rule_before_readiness(tmp_path, monkeypatch):
+    config = configuration(duration=3, constant_value=20)
+    path = tmp_path / "initial-tick.json"
+    application = EmulatorApplication(config, report_path=path)
+    transport_wait = ManagedUdpTransport.wait_ready
+    replies = []
+
+    async def request_before_start_returns(transport):
+        await transport_wait(transport)
+        assert not application.started.is_set()
+        replies.append(await get_response(config.agent.port))
+
+    monkeypatch.setattr(ManagedUdpTransport, "wait_ready", request_before_start_returns)
+    task = asyncio.create_task(application.run())
+    try:
+        await asyncio.wait_for(application.started.wait(), 2)
+        assert application.store.get_by_name("cpu").value == 20
+        message, remainder = decoder.decode(replies[0], asn1Spec=v2c.Message())
+        assert not remainder
+        pdu = v2c.apiMessage.get_pdu(message)
+        assert int(v2c.apiPDU.get_varbinds(pdu)[0][1]) == 20
+    finally:
+        await terminate(task)
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["initial_metrics"] == {"cpu": 15}
+    assert report["final_metrics"] == {"cpu": 20}
+    assert report["requests"]["received"] == report["requests"]["sent"] == 1
 
 
 @pytest.mark.asyncio
@@ -120,9 +155,29 @@ async def test_early_stop_is_distinct_from_completed_run(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_report_duration_survives_a_backward_clock_adjustment(monkeypatch, tmp_path):
+    wall_start = utc_now()
+    wall_end = wall_start - timedelta(hours=1)
+    wall_clock = iter((wall_start, wall_end))
+    monkeypatch.setattr("snmp_emulator.application.utc_now", lambda: next(wall_clock))
+    path = tmp_path / "clock-adjusted.json"
+    application = EmulatorApplication(configuration(), report_path=path)
+    task = asyncio.create_task(application.run())
+    try:
+        await asyncio.wait_for(application.started.wait(), 2)
+        await asyncio.sleep(0.05)
+    finally:
+        await terminate(task)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["started_at"] == wall_start.isoformat()
+    assert report["ended_at"] == wall_end.isoformat()
+    assert report["duration_seconds"] >= 0.05
+
+
+@pytest.mark.asyncio
 async def test_handled_bind_failure_saves_failed_report(tmp_path: Path):
     port = reserve_port()
-    config = configuration(port=port)
+    config = configuration(port=port, constant_value=20)
     path = tmp_path / "failed.json"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
         busy.bind(("127.0.0.1", port))
@@ -132,6 +187,7 @@ async def test_handled_bind_failure_saves_failed_report(tmp_path: Path):
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["outcome"] == "failed"
     assert report["errors"]
+    assert report["initial_metrics"] == report["final_metrics"] == {"cpu": 15}
     assert report["requests"]["received"] == 0
     assert "super-secret-value" not in path.read_text(encoding="utf-8")
 
@@ -185,6 +241,27 @@ def test_report_write_error_does_not_destroy_existing_file(tmp_path: Path, monke
     assert not list(tmp_path.glob("*.tmp"))
 
 
+def test_report_saves_to_long_valid_filename(tmp_path: Path):
+    max_length = 250 - len(str(tmp_path)) - 1 if os.name == "nt" else 249
+    path = tmp_path / ("r" * (max_length - len(".json")) + ".json")
+    path.write_text("original", encoding="utf-8")
+    save_report(path, {"outcome": "completed"})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"outcome": "completed"}
+
+
+def test_default_reports_keep_distinct_paths_at_the_same_time(monkeypatch, tmp_path):
+    timestamp = utc_now()
+    monkeypatch.setattr("snmp_emulator.run_report.utc_now", lambda: timestamp)
+    source = Path("сценарий" * 24 + ".json")
+    first = default_report_path(source)
+    second = default_report_path(source)
+    assert first.parent == second.parent == tmp_path / "reports"
+    assert first != second
+    for path in (first, second):
+        save_report(path, {"outcome": "completed"})
+    assert len(list(first.parent.glob("*.json"))) == 2
+
+
 def test_build_report_has_no_raw_log_and_limits_errors():
     config = configuration()
     stats = RunStatistics()
@@ -197,6 +274,7 @@ def test_build_report_has_no_raw_log_and_limits_errors():
         scenario_id="sample",
         started=now,
         ended=now,
+        duration_seconds=0,
         initial_values={"cpu": 15},
         final_values={"cpu": 15},
         scenario_completed=False,
@@ -247,6 +325,7 @@ def test_report_persistence_emits_no_credentials(caplog, tmp_path):
         scenario_id="example",
         started=now,
         ended=now,
+        duration_seconds=0,
         initial_values={},
         final_values={},
         scenario_completed=True,

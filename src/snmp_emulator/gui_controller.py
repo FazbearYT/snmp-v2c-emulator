@@ -5,7 +5,6 @@ import contextlib
 import logging
 import sysconfig
 import threading
-import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from .application import EmulatorApplication
 from .config import ConfigurationError
 from .domain.metric import Metric
 from .json_config import load_json_config
-from .run_report import default_report_path
+from .run_report import default_report_path, validate_report_destination
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,10 +108,12 @@ class PanelController:
         try:
             config = load_json_config(device, scenario)
             if not self._stop.is_set():
+                report_path = default_report_path(scenario)
+                validate_report_destination(report_path)
                 application = EmulatorApplication(
                     config,
                     scenario_id=scenario.stem,
-                    report_path=default_report_path(scenario),
+                    report_path=report_path,
                 )
                 try:
                     asyncio.run(self._observe(application))
@@ -135,8 +136,10 @@ class PanelController:
             self._publish(state="stopped")
 
     async def _observe(self, application: EmulatorApplication) -> None:
+        loop = asyncio.get_running_loop()
         task = asyncio.create_task(application.run())
         ready = asyncio.create_task(application.started.wait())
+        started_at = None
         try:
             while not ready.done():
                 if self._stop.is_set():
@@ -145,13 +148,20 @@ class PanelController:
                     await task
                     raise RuntimeError("Эмулятор завершился до запуска")
                 await asyncio.wait((task, ready), timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
-            started_at = time.monotonic()
+            started_at = application.scenario_started_at
+            if started_at is None:
+                raise RuntimeError("Эмулятор сообщил о готовности до начала сценария")
             config = application.config
+            self._publish(
+                duration=config.duration,
+                address=f"{config.agent.host}:{config.agent.port}",
+                community=config.agent.community,
+            )
             while not self._stop.is_set():
                 if task.done():
                     await task
                     raise RuntimeError("Эмулятор неожиданно завершился")
-                elapsed = time.monotonic() - started_at
+                elapsed = loop.time() - started_at
                 completed = application.scenario_completed
                 self._publish(
                     state=(
@@ -160,16 +170,18 @@ class PanelController:
                         else ("completed" if completed else "running")
                     ),
                     elapsed=elapsed,
-                    duration=config.duration,
-                    address=f"{config.agent.host}:{config.agent.port}",
-                    community=config.agent.community,
                     metrics=application.store.snapshot(),
                 )
                 await asyncio.sleep(0.1)
         finally:
+            elapsed = None if started_at is None else loop.time() - started_at
             ready.cancel()
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ready
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            finally:
+                if elapsed is not None:
+                    self._publish(elapsed=elapsed, metrics=application.store.snapshot())

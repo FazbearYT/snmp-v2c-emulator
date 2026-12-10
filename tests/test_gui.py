@@ -1,6 +1,5 @@
 import gc
 import json
-import os
 import sys
 import time
 from dataclasses import replace
@@ -11,25 +10,13 @@ import pytest
 from installed_smoke import reserve_udp_port
 
 tk = pytest.importorskip("tkinter")
+ttk = pytest.importorskip("tkinter.ttk")
 
 from snmp_emulator.application import build_store  # noqa: E402
+from snmp_emulator.domain.types import SnmpDataType  # noqa: E402
 from snmp_emulator.gui import PROFILES, EmulatorPanel  # noqa: E402
 from snmp_emulator.gui_controller import PanelSnapshot  # noqa: E402
 from snmp_emulator.json_config import load_json_config  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def desktop():
-    gc.collect()
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        if os.environ.get("SNMP_GUI_REQUIRED") == "1":
-            raise
-        pytest.skip(f"Graphical session required: {exc}")
-    root.withdraw()
-    yield root
-    root.destroy()
 
 
 @pytest.fixture
@@ -81,7 +68,7 @@ def test_window_controls_real_application(window):
     pump_until(root, lambda: bool(panel.table.get_children()))
     assert len(panel.table.get_children()) == 5
     assert str(panel.start_button["state"]) == "disabled"
-    assert "UDP" in panel.details.get()
+    assert panel.address.get().startswith("127.0.0.1:")
     pump_until(root, lambda: len(panel._history) > 1)
     assert panel.chart.find_all()
     panel.stop()
@@ -90,6 +77,47 @@ def test_window_controls_real_application(window):
     pump_until(root, lambda: panel.controller.snapshot().state == "running")
     panel.close()
     pump_until(root, lambda: not panel.controller.active)
+
+
+def test_panel_keeps_two_columns_and_scrolls_only_on_overflow(window):
+    root, panel = window
+    root.geometry("960x660+0+0")
+    root.deiconify()
+    root.update()
+    assert panel.sidebar.winfo_x() < panel.monitor.winfo_x()
+    assert panel.sidebar.winfo_y() == panel.monitor.winfo_y()
+
+    # Simulate genuinely overflowing content without changing the shipped layout.
+    last_control = ttk.Button(panel.monitor, text="Проверка прокрутки")
+    last_control.grid(row=99, column=0, sticky="w", pady=(700, 0))
+    root.update_idletasks()
+    panel._schedule_content_resize()
+    root.update_idletasks()
+    canvas = panel.content_canvas
+    assert panel.content_scrollbar.winfo_ismapped()
+    assert canvas.yview()[0] == 0
+
+    panel.table.event_generate("<MouseWheel>", delta=-120)
+    panel.metric_picker.event_generate("<MouseWheel>", delta=-120)
+    assert canvas.yview()[0] == 0
+    panel.monitor.event_generate("<MouseWheel>", delta=-120)
+    assert canvas.yview()[0] > 0
+
+    canvas.yview_moveto(0)
+    last_control.event_generate("<FocusIn>")
+    root.update_idletasks()
+    assert canvas.yview()[0] > 0
+    assert (
+        last_control.winfo_rooty() + last_control.winfo_height()
+        <= canvas.winfo_rooty() + canvas.winfo_height()
+    )
+
+    last_control.destroy()
+    panel._schedule_content_resize()
+    root.geometry("1060x900")
+    root.update()
+    assert canvas.yview() == (0.0, 1.0)
+    assert not panel.content_scrollbar.winfo_ismapped()
 
 
 def test_window_reports_file_error_and_keeps_responsive(window):
@@ -104,6 +132,74 @@ def test_window_reports_file_error_and_keeps_responsive(window):
     panel.start()
     pump_until(root, lambda: bool(panel.table.get_children()))
     assert not panel.error.get()
+
+
+def test_window_identifies_invalid_scenario_field_and_runs_after_correction(
+    window, tmp_path, monkeypatch
+):
+    root, panel = window
+    scenario = tmp_path / "custom-scenario.json"
+    original = json.loads((panel._examples / "stable.json").read_text(encoding="utf-8"))
+    scenario.write_text(json.dumps({**original, "custom_label": "sample"}), encoding="utf-8")
+    panel.scenario.set(str(scenario))
+    panel.start()
+    pump_until(root, lambda: bool(panel.error.get()))
+
+    messages = []
+    monkeypatch.setattr(
+        "snmp_emulator.gui.messagebox.showerror",
+        lambda title, message, **kwargs: messages.append(message),
+    )
+    assert panel.error_frame.winfo_manager() == "grid"
+    panel._open_error()
+    assert str(scenario) in messages[0]
+    assert "custom_label:" in messages[0]
+    assert not panel.table.get_children()
+
+    scenario.write_text(json.dumps(original), encoding="utf-8")
+    panel.start()
+    pump_until(root, lambda: bool(panel.table.get_children()))
+    assert not panel.error.get()
+
+
+def test_switch_from_numeric_to_string_metrics_keeps_panel_responsive(window, tmp_path):
+    root, panel = window
+    panel.start()
+    pump_until(root, lambda: panel.metric_picker.current() >= 0)
+    panel.stop()
+    pump_until(root, lambda: bool(panel.report_path.get()))
+    assert panel.device_state.get() == "Остановлено"
+    assert panel.uptime.get().endswith(" с")
+
+    device_path = Path(panel.device.get())
+    device = json.loads(device_path.read_text(encoding="utf-8"))
+    device["metrics"] = [metric for metric in device["metrics"] if metric["type"] == "OctetString"]
+    device_path.write_text(json.dumps(device), encoding="utf-8")
+    scenario_path = tmp_path / "string-scenario.json"
+    scenario_path.write_text(
+        json.dumps(
+            {
+                "duration": 0.3,
+                "update_interval": 0.1,
+                "rules": [
+                    {"oid": device["metrics"][0]["oid"], "type": "constant", "value": "ready"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    panel.scenario.set(str(scenario_path))
+    panel.start()
+    assert not panel.report_path.get()
+    assert panel.metric_picker.current() == -1
+    pump_until(root, lambda: "Сценарий завершён" in panel.status.get())
+    assert set(panel.table.get_children()) == {metric["name"] for metric in device["metrics"]}
+    assert any(
+        panel.chart.itemcget(item, "text") == "В конфигурации нет числовых показателей"
+        for item in panel.chart.find_all()
+    )
+    panel.stop()
+    pump_until(root, lambda: bool(panel.report_path.get()))
 
 
 def test_modes_keep_custom_files_independent(window, monkeypatch):
@@ -205,6 +301,36 @@ def test_closing_panel_cancels_pending_console_request(window):
     pump_until(root, lambda: not panel.controller.active and not console.client.active)
 
 
+def test_closing_panel_honors_editor_discard_confirmation(window, monkeypatch):
+    root, panel = window
+    panel.open_editor()
+    editor = panel.editor
+    assert editor is not None
+    editor.agent.variables["port"].set("12345")
+    confirmations = iter((False, True))
+    monkeypatch.setattr(
+        "snmp_emulator.gui_editor.messagebox.askyesno", lambda *_, **__: next(confirmations)
+    )
+
+    panel.close()
+    assert not panel._closing
+    assert editor.window.winfo_exists()
+    assert editor.agent.variables["port"].get() == "12345"
+
+    panel.close()
+    assert panel._closing
+    assert not editor.window.winfo_exists()
+    pump_until(root, lambda: not root.winfo_exists())
+
+
+def test_destroy_cancels_the_scheduled_panel_refresh(window):
+    root, panel = window
+    callback = panel._refresh_id
+    assert callback in root.tk.splitlist(root.tk.call("after", "info"))
+    root.destroy()
+    assert callback not in root.tk.splitlist(root.tk.call("after", "info"))
+
+
 @pytest.mark.parametrize(
     "profile,count,branch",
     [
@@ -239,11 +365,43 @@ def test_scenario_time_is_separate_from_emulator_uptime(window):
     _, panel = window
     device, scenario = panel.selected_paths()
     metrics = build_store(load_json_config(device, scenario)).snapshot()
-    panel._show_metrics(
-        PanelSnapshot(metrics=metrics, elapsed=25.6, duration=20, state="completed")
+    panel._show_connection(
+        PanelSnapshot(
+            metrics=metrics, elapsed=25.6, duration=20, state="completed", address="127.0.0.1:1161"
+        )
     )
-    assert "сценарий: 20.0 / 20 с" in panel.details.get()
-    assert "эмулятор работает: 25.6 с" in panel.details.get()
+    assert panel.scenario_time.get() == "20.0 / 20 с"
+    assert panel.uptime.get() == "25.6 с"
+
+
+def test_chart_handles_counter64_values_with_a_small_difference(window):
+    _, panel = window
+    metric = build_store(load_json_config(*panel.selected_paths())).snapshot()[0]
+    metric = replace(metric, name="packets", data_type=SnmpDataType.COUNTER64, value=2**64 - 2)
+    panel._show_metrics(PanelSnapshot(metrics=(metric,), elapsed=0.1))
+    panel._show_metrics(PanelSnapshot(metrics=(replace(metric, value=2**64 - 1),), elapsed=0.2))
+    assert panel.chart.find_withtag("series")
+    assert panel.chart_value.get() == str(2**64 - 1)
+
+
+def test_redesigned_profile_selector_and_monitor_stay_in_sync(window):
+    root, panel = window
+    panel.mode.set("preset")
+    panel._change_mode()
+    profile = next(name for name in PROFILES if "Деградация" in name)
+    panel.profiles.current(tuple(PROFILES).index(profile))
+    panel.profiles.event_generate("<<ComboboxSelected>>")
+    assert panel.profile.get() == profile
+    device, scenario = panel.selected_paths()
+    assert panel.preset_device.get() == device.name
+    assert panel.preset_scenario.get() == scenario.name
+
+    metrics = build_store(load_json_config(device, scenario)).snapshot()
+    panel._show_metrics(PanelSnapshot(metrics=metrics, elapsed=0.1))
+    panel.table.selection_set("temperature")
+    root.update()
+    assert panel.selected_metric.get() == "Температура"
+    assert panel.chart_value.get() == "35 °C"
 
 
 def test_clear_input_preserves_output_and_command_history(window):
@@ -347,6 +505,20 @@ def test_console_marks_each_run_and_retains_previous_output(window):
     assert output.count("Сеанс 2") == 1
     assert "device.json" in output
     assert "Сеанс 2" in console.target.get()
+
+
+def test_console_marks_device_outage_and_recovery_once(window):
+    _, panel = window
+    panel.open_console()
+    console = panel.console
+    snapshot = PanelSnapshot(state="running", session=1, address="127.0.0.1:1161")
+    console.refresh(snapshot, True)
+    console.refresh(replace(snapshot, state="unavailable"), True)
+    assert "Устройство недоступно" in console.target.get()
+    console.refresh(snapshot, True)
+    console.refresh(snapshot, True)
+    assert "Устройство недоступно" not in console.target.get()
+    assert console.output.get("1.0", "end").count("Доступ к устройству восстановлен") == 1
 
 
 def test_local_templates_work_without_running_emulator_and_choices_scroll(window):

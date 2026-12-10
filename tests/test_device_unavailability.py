@@ -22,6 +22,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
     next_cmd,
 )
 
+from snmp_emulator.adapters.pysnmp_agent import ManagedUdpTransport
 from snmp_emulator.application import EmulatorApplication
 from snmp_emulator.config import EmulatorConfig
 from snmp_emulator.gui_controller import PanelController
@@ -130,6 +131,67 @@ async def test_cancel_and_restart_clears_unavailable_state():
         assert not app.agent.unavailable
         assert not app.started.is_set()
         assert app.store.get_by_name("cpu").value == 15
+
+
+@pytest.mark.asyncio
+async def test_initial_outage_is_active_before_readiness():
+    app = EmulatorApplication(make_config(at=0, length=0.3))
+    task = asyncio.create_task(app.run())
+    try:
+        async with asyncio.timeout(2):
+            await app.started.wait()
+        assert app.agent.unavailable
+        await until(lambda: not app.agent.unavailable)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_outage_and_recovery_follow_scenario_time_before_start_returns(monkeypatch):
+    config = make_config(at=0.15, length=0.5)
+    app = EmulatorApplication(config)
+    client = engine.SnmpEngine()
+    target = await UdpTransportTarget.create(
+        ("127.0.0.1", config.agent.port), timeout=0.08, retries=0
+    )
+    transport_wait = ManagedUdpTransport.wait_ready
+
+    async def verify_while_starting(transport):
+        await transport_wait(transport)
+        assert not app.started.is_set()
+        await until(lambda: app.agent.unavailable, timeout=1)
+        error, status, _, bindings = await query(client, target, "GET")
+        assert error is not None and not status and not bindings
+        await until(lambda: not app.agent.unavailable, timeout=1)
+        error, status, _, bindings = await query(client, target, "GET")
+        assert error is None and not status
+        assert int(bindings[0][1]) == 15
+
+    monkeypatch.setattr(ManagedUdpTransport, "wait_ready", verify_while_starting)
+    task = asyncio.create_task(app.run())
+    try:
+        await asyncio.wait_for(app.started.wait(), 3)
+    finally:
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            client.close_dispatcher()
+    assert app.report["requests"]["intentionally_suppressed"] == 1
+    assert app.report["requests"]["sent"] == 1
+
+
+@pytest.mark.asyncio
+async def test_expired_outage_does_not_change_availability(caplog):
+    app = EmulatorApplication(make_config(at=0.2, length=0.3))
+    caplog.set_level(logging.INFO, logger="snmp_emulator.adapters.pysnmp_agent")
+    await app._schedule_unavailability(asyncio.get_running_loop().time() - 1)
+
+    assert not app.agent.unavailable
+    assert "SNMP availability changed" not in caplog.text
 
 
 @pytest.mark.parametrize(

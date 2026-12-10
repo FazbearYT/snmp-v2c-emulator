@@ -154,6 +154,8 @@ def test_cli_configuration_errors_have_timestamp_without_traceback(tmp_path, fil
     assert re.match(rf"{TIMESTAMP} ERROR \S+: configuration error: ", result.stderr)
     assert result.stderr.count("configuration error:") == 1
     assert expected in result.stderr
+    failing_path = scenario if file_format == "json" and category == "links" else device
+    assert str(failing_path) in result.stderr
     assert "Traceback" not in result.stderr
 
 
@@ -229,6 +231,53 @@ def test_gui_configuration_errors_are_logged_once_and_shown(tmp_path, category, 
     assert records[0].exc_info is None
     assert controller.snapshot().state == "error"
     assert expected in controller.snapshot().error
+
+
+@pytest.mark.parametrize("role", ["device", "scenario"])
+def test_identical_json_field_errors_identify_the_failing_document(tmp_path, role, caplog):
+    device, scenario, _ = invalid_configuration(tmp_path, "json", "schema")
+    field_error = "custom_label: Extra inputs are not permitted"
+    invalid_path = device if role == "device" else scenario
+    for path, template in ((device, "device.json"), (scenario, "stable.json")):
+        document = json.loads((EXAMPLES / template).read_text(encoding="utf-8"))
+        if path == invalid_path:
+            document["custom_label"] = "lab-only-value"
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    result = run_python(
+        "-m",
+        "snmp_emulator",
+        "--device-config",
+        str(device),
+        "--scenario",
+        str(scenario),
+        "--check-config",
+    )
+    controller = PanelController()
+    with caplog.at_level(logging.ERROR):
+        controller._run(device, scenario)
+
+    assert result.returncode == 2
+    assert controller.snapshot().state == "error"
+    for message in (result.stderr, controller.snapshot().error, caplog.text):
+        assert f"invalid JSON {role} configuration in {invalid_path}: {field_error}" in message
+        assert "lab-only-value" not in message
+
+
+def test_invalid_device_keeps_diagnostic_without_configuration_values(tmp_path, caplog):
+    document = json.loads((EXAMPLES / "device.json").read_text(encoding="utf-8"))
+    document["agent"].update(host="localhost", community="lab-demo")
+    device = tmp_path / "device.json"
+    device.write_text(json.dumps(document), encoding="utf-8")
+    controller = PanelController()
+
+    with caplog.at_level(logging.ERROR):
+        controller._run(device, EXAMPLES / "stable.json")
+
+    assert "agent.host:" in controller.snapshot().error
+    assert "IPv4" in controller.snapshot().error
+    assert "lab-demo" not in controller.snapshot().error
+    assert "lab-demo" not in caplog.text
 
 
 def test_busy_port_is_logged_once_by_cli_and_gui(tmp_path, caplog):

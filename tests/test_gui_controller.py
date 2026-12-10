@@ -20,6 +20,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
 from pysnmp.smi import exval
 
 from snmp_emulator import gui_controller
+from snmp_emulator.adapters.pysnmp_agent import ManagedUdpTransport
 from snmp_emulator.gui_controller import PanelController, examples_directory
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -100,6 +101,69 @@ def test_stop_restart_and_initial_reset(controller, profile):
     assert controller.snapshot().metrics[0].value == 15
 
 
+def test_stop_publishes_final_values_between_panel_updates(controller, profile, monkeypatch):
+    async def finish_metric_on_shutdown(application):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            application.store.update("cpu_usage", 45)
+
+    monkeypatch.setattr(
+        gui_controller.EmulatorApplication, "_run_scenario", finish_metric_on_shutdown
+    )
+    controller.start(*profile[:2])
+    wait_until(lambda: controller.snapshot().state == "running")
+    assert controller.snapshot().metrics[0].value == 15
+    controller.stop()
+    wait_until(lambda: not controller.active)
+    snapshot = controller.snapshot()
+    assert snapshot.state == "stopped"
+    assert snapshot.metrics[0].value == 45
+    report = json.loads(snapshot.report_path.read_text(encoding="utf-8"))
+    assert report["final_metrics"]["cpu_usage"] == snapshot.metrics[0].value
+
+
+def test_stop_at_readiness_preserves_endpoint_and_metrics(controller, profile, monkeypatch):
+    observe = controller._observe
+
+    async def stop_at_readiness(application):
+        wait_for_ready = application.started.wait
+
+        async def wait_then_stop():
+            await wait_for_ready()
+            controller.stop()
+
+        monkeypatch.setattr(application.started, "wait", wait_then_stop)
+        await observe(application)
+
+    monkeypatch.setattr(controller, "_observe", stop_at_readiness)
+    controller.start(*profile[:2])
+    wait_until(lambda: not controller.active)
+
+    snapshot = controller.snapshot()
+    assert snapshot.state == "stopped"
+    assert snapshot.address == f"127.0.0.1:{profile[2]}"
+    assert snapshot.community == "public"
+    assert snapshot.duration == 0.2
+    assert snapshot.metrics
+
+
+def test_panel_counts_scenario_time_before_transport_readiness(controller, profile, monkeypatch):
+    transport_wait = ManagedUdpTransport.wait_ready
+
+    async def delayed_transport_ready(transport):
+        await transport_wait(transport)
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr(ManagedUdpTransport, "wait_ready", delayed_transport_ready)
+    controller.start(*profile[:2])
+    wait_until(lambda: controller.snapshot().state == "completed")
+
+    snapshot = controller.snapshot()
+    assert snapshot.elapsed >= snapshot.duration
+    assert snapshot.metrics[0].value == 45
+
+
 def test_configuration_error_and_recovery(controller, profile):
     device, scenario, _ = profile
     controller.start(device.with_name("missing.json"), scenario)
@@ -109,6 +173,22 @@ def test_configuration_error_and_recovery(controller, profile):
     controller.start(device, scenario)
     wait_until(lambda: controller.snapshot().state == "running")
     assert not controller.snapshot().error
+
+
+def test_invalid_report_folder_is_rejected_before_application(
+    controller, profile, monkeypatch, tmp_path
+):
+    def unexpected_application(*args, **kwargs):
+        pytest.fail("invalid report location must not create application")
+
+    (tmp_path / "reports").write_text("unchanged", encoding="utf-8")
+    monkeypatch.setattr(gui_controller, "EmulatorApplication", unexpected_application)
+    assert controller.start(*profile[:2])
+    wait_until(lambda: not controller.active)
+    snapshot = controller.snapshot()
+    assert snapshot.state == "error"
+    assert "report parent is not a directory" in snapshot.error
+    assert not snapshot.metrics
 
 
 def test_busy_port(controller, profile):

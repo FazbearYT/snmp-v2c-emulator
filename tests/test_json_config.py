@@ -230,6 +230,79 @@ def test_reports_file_and_schema_errors(tmp_path: Path) -> None:
         load_json_config(EXAMPLES / "device.json", path)
 
 
+@pytest.mark.parametrize(
+    ("scenario_values", "diagnostic", "binding_error"),
+    [
+        ({"rules": [{"type": "jump", "oid": "1.3.6.1", "at": "later"}]}, "rules.0.at", False),
+        ({"rules": [{"type": "lab-only-value", "oid": "1.3.6.1"}]}, "rules.0.type", False),
+        (
+            {"rules": [{"type": "jump", "oid": "1.3.6.1.4.1.55555.1.1.0", "at": 2, "value": 20}]},
+            "rules.0.at",
+            False,
+        ),
+        (
+            {"rules": [{"type": "constant", "oid": "1.3.6.1", "value": 20}]},
+            "rules.0.oid",
+            True,
+        ),
+        (
+            {"oid_responses": [{"oid": "1.3.6.1", "mode": "noSuchObject"}]},
+            "oid_responses.0.oid",
+            True,
+        ),
+        (
+            {
+                "rules": [
+                    {
+                        "type": "constant",
+                        "oid": "1.3.6.1.4.1.55555.1.1.0",
+                        "value": "lab-only-value",
+                    }
+                ]
+            },
+            "rules.0.value",
+            True,
+        ),
+        (
+            {
+                "rules": [
+                    {"type": "sequence", "oid": "1.3.6.1.4.1.55555.1.1.0", "values": [20, "bad"]}
+                ]
+            },
+            "rules.0.values.1",
+            True,
+        ),
+        (
+            {
+                "rules": [
+                    {"type": "step", "oid": "1.3.6.1.4.1.55555.1.1.0", "step": 1, "limit": 2**31}
+                ]
+            },
+            "rules.0.limit",
+            True,
+        ),
+    ],
+)
+def test_scenario_diagnostics_point_to_actual_json_fields(
+    tmp_path: Path, scenario_values, diagnostic, binding_error
+) -> None:
+    device = EXAMPLES / "device.json"
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(
+        json.dumps({"duration": 1, "update_interval": 0.1, **scenario_values}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError) as error:
+        load_json_config(device, scenario)
+
+    message = str(error.value)
+    assert str(scenario) in message
+    assert (str(device) in message) is binding_error
+    assert f"{diagnostic}:" in message
+    assert "lab-only-value" not in message
+
+
 @pytest.mark.parametrize("level", ["device", "agent"])
 def test_rejects_unknown_device_fields(level: str) -> None:
     document = device_document()

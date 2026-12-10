@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import InitErrorDetails
 
 from .config import (
     AgentConfig,
@@ -15,11 +16,35 @@ from .config import (
     MetricConfig,
     OidResponseConfig,
     ScenarioConfig,
+    validation_message,
 )
 from .domain.oid import ObjectIdentifier
+from .domain.types import validate_snmp_value
 
 Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
+Document = TypeVar("Document", bound=BaseModel)
+
+
+class ConfigurationBindingError(ValueError):
+    def __init__(self, field: tuple[str | int, ...], message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def json_error_location(field: tuple[str | int, ...], error_type: str) -> tuple[str | int, ...]:
+    if field == ("agent",) and error_type == "value_error":
+        return "agent", "host"
+    if field[:1] == ("rules",):
+        if error_type.startswith("union_tag_"):
+            return *field, "type"
+        if len(field) > 2 and field[2] in ("constant", "jump", "step", "sequence"):
+            return *field[:2], *field[3:]
+    return field
+
+
+def _value_error(field: tuple[str | int, ...], error: ValueError) -> InitErrorDetails:
+    return {"type": "value_error", "loc": field, "ctx": {"error": error}}
 
 
 class DeviceConfig(BaseModel):
@@ -31,7 +56,10 @@ class DeviceConfig(BaseModel):
     @field_validator("agent")
     @classmethod
     def validate_agent(cls, value: AgentConfig) -> AgentConfig:
-        IPv4Address(value.host)
+        try:
+            IPv4Address(value.host)
+        except ValueError as exc:
+            raise ValueError("agent host must be an IPv4 address") from exc
         return value
 
     @model_validator(mode="after")
@@ -119,20 +147,36 @@ class ScenarioDocument(BaseModel):
         oids = [rule.oid for rule in self.rules]
         if len(set(oids)) != len(oids):
             raise ValueError("scenario may contain only one rule per OID")
-        for rule in self.rules:
-            if isinstance(rule, JumpRule) and rule.at > self.duration:
-                raise ValueError("jump at must not exceed duration")
+        late_jumps = [
+            _value_error(("rules", index, "at"), ValueError("jump at must not exceed duration"))
+            for index, rule in enumerate(self.rules)
+            if isinstance(rule, JumpRule) and rule.at > self.duration
+        ]
+        if late_jumps:
+            raise ValidationError.from_exception_data(type(self).__name__, late_jumps)
         return self
+
+
+def _validate_rule_value(metric: MetricConfig, value: Any, field: tuple[str | int, ...]) -> None:
+    try:
+        validate_snmp_value(metric.type, value)
+    except ValueError as exc:
+        raise ValidationError.from_exception_data(
+            EmulatorConfig.__name__, [_value_error(field, exc)]
+        ) from exc
 
 
 def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorConfig:
     metrics = {metric.oid: metric for metric in device.metrics}
     actions: list[dict[str, Any]] = []
-    for rule in scenario.rules:
+    for index, rule in enumerate(scenario.rules):
         metric = metrics.get(rule.oid)
         if metric is None:
-            raise ValueError(f"unknown scenario OID: {rule.oid}")
+            raise ConfigurationBindingError(
+                ("rules", index, "oid"), f"unknown scenario OID: {rule.oid}"
+            )
         if isinstance(rule, ConstantRule | JumpRule):
+            _validate_rule_value(metric, rule.value, ("rules", index, "value"))
             actions.append(
                 {
                     "type": "set",
@@ -142,6 +186,8 @@ def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorCon
                 }
             )
         elif isinstance(rule, SequenceRule):
+            for value_index, value in enumerate(rule.values):
+                _validate_rule_value(metric, value, ("rules", index, "values", value_index))
             actions.append(
                 {
                     "type": "sequence",
@@ -152,9 +198,14 @@ def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorCon
             )
         else:
             if type(metric.initial) is not int:
-                raise ValueError("step requires a numeric metric")
+                raise ConfigurationBindingError(
+                    ("rules", index, "oid"), "step requires a numeric metric"
+                )
             if (rule.limit - metric.initial) * rule.step < 0:
-                raise ValueError("step must move from initial towards limit")
+                raise ConfigurationBindingError(
+                    ("rules", index, "step"), "step must move from initial towards limit"
+                )
+            _validate_rule_value(metric, rule.limit, ("rules", index, "limit"))
             actions.append(
                 {
                     "type": "step",
@@ -165,6 +216,12 @@ def bind_config(device: DeviceConfig, scenario: ScenarioDocument) -> EmulatorCon
                     "amount": rule.step,
                     "maximum" if rule.step > 0 else "minimum": rule.limit,
                 }
+            )
+    for index, response in enumerate(scenario.oid_responses):
+        if response.oid not in metrics:
+            error = ValueError(f"unknown OID response target: {response.oid}")
+            raise ValidationError.from_exception_data(
+                EmulatorConfig.__name__, [_value_error(("oid_responses", index, "oid"), error)]
             )
     return EmulatorConfig(
         schema_version=1,
@@ -209,10 +266,25 @@ def read_json(path: str | Path) -> Any:
         raise ConfigurationError(f"invalid JSON in {source}: {exc}") from exc
 
 
-def load_json_config(device_path: str | Path, scenario_path: str | Path) -> EmulatorConfig:
+def _load_json_document(model: type[Document], path: str | Path, role: str) -> Document:
+    data = read_json(path)
     try:
-        device = DeviceConfig.model_validate(read_json(device_path))
-        scenario = ScenarioDocument.model_validate(read_json(scenario_path))
+        return model.model_validate(data)
+    except ValidationError as exc:
+        detail = validation_message(exc, field_location=json_error_location)
+        raise ConfigurationError(f"invalid JSON {role} configuration in {path}: {detail}") from exc
+
+
+def load_json_config(device_path: str | Path, scenario_path: str | Path) -> EmulatorConfig:
+    device = _load_json_document(DeviceConfig, device_path, "device")
+    scenario = _load_json_document(ScenarioDocument, scenario_path, "scenario")
+    context = f"cannot bind JSON scenario {scenario_path} to device {device_path}"
+    try:
         return bind_config(device, scenario)
-    except (ValidationError, ValueError) as exc:
-        raise ConfigurationError(str(exc)) from exc
+    except ConfigurationBindingError as exc:
+        location = ".".join(map(str, exc.field))
+        raise ConfigurationError(f"{context}: {location}: {exc}") from exc
+    except ValidationError as exc:
+        raise ConfigurationError(f"{context}: {validation_message(exc)}") from exc
+    except ValueError as exc:
+        raise ConfigurationError(f"{context}: {exc}") from exc
