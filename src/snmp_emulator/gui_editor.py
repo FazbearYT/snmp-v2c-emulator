@@ -489,7 +489,7 @@ class ConfigEditor:
         self.window = tk.Toplevel(parent)
         self.window.title("SNMP · Редактор конфигураций")
         self.window.geometry("1020x740")
-        self.window.minsize(800, 640)
+        self.window.minsize(840, 640)
         apply_theme(self.window)
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -645,8 +645,7 @@ class ConfigEditor:
         self.rules.pack(fill="both", expand=True)
         ttk.Label(
             modes_tab,
-            text="Режим ответа действует с запуска до остановки эмулятора. "
-            "Временной интервал для отдельного OID не задаётся.",
+            text="Режим ответа отдельного OID действует весь прогон.",
             wraplength=560,
             style="Muted.TLabel",
         ).pack(fill="x", pady=(0, 8))

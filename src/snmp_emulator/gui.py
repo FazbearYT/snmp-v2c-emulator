@@ -82,7 +82,6 @@ class EmulatorPanel:
         self._closing = False
         self._stopping = False
         self._layout_id: str | None = None
-        self._compact: bool | None = None
         self._controls_state: tuple[bool, bool, bool] | None = None
         self._history: deque[tuple[float, dict[str, int]]] = deque(maxlen=600)
         self._numeric_names: list[str] = []
@@ -115,10 +114,10 @@ class EmulatorPanel:
     def _build(self) -> None:
         root = self.root
         root.title("SNMP · Панель эмулятора")
-        width = min(1220, max(760, root.winfo_screenwidth() - 48))
-        height = min(780, max(420, root.winfo_screenheight() - 96))
+        width = min(1220, max(960, root.winfo_screenwidth() - 70))
+        height = min(780, max(660, root.winfo_screenheight() - 90))
         root.geometry(f"{width}x{height}")
-        root.minsize(760, 420)
+        root.minsize(960, 660)
         theme.apply_theme(root)
 
         viewport = ttk.Frame(root)
@@ -151,18 +150,18 @@ class EmulatorPanel:
         ttk.Separator(self.content).pack(fill="x")
         body = ttk.Frame(self.content)
         body.pack(fill="both", expand=True)
-        self.body = body
         self.sidebar = sidebar = ttk.Frame(body, style="Surface.TFrame", padding=(16, 16))
+        sidebar.pack(side="left", fill="y")
         sidebar.columnconfigure(0, minsize=278, weight=1)
         sidebar.rowconfigure(4, weight=1)
-        self.divider = ttk.Separator(body, orient="vertical")
+        ttk.Separator(body, orient="vertical").pack(side="left", fill="y")
         self.monitor = monitor = ttk.Frame(body, padding=(18, 14))
+        monitor.pack(side="left", fill="both", expand=True)
         self._build_configuration(sidebar)
         self._build_connection(sidebar)
         self._build_monitor(monitor)
         self.profile.trace_add("write", self._show_profile)
         self._show_profile()
-        self._arrange_body(width)
         for widget in (sidebar, monitor, self.lifecycle, self.error_frame, self.report_frame):
             widget.bind("<Configure>", self._schedule_content_resize)
 
@@ -393,13 +392,6 @@ class EmulatorPanel:
         )
         self.chart.grid(row=1, column=0, sticky="nsew")
         self.chart.bind("<Configure>", lambda _: self._draw_chart())
-        self.chart_caption = ttk.Label(
-            chart_frame,
-            text="Последние 60 секунд · время от запуска, с",
-            style="SurfaceMuted.TLabel",
-        )
-        self.chart_caption.grid(row=2, column=0, sticky="w")
-
         data = ttk.Frame(monitor, style="Surface.TFrame", padding=(12, 8, 10, 6))
         data.grid(row=3, column=0, sticky="nsew")
         data.columnconfigure(0, weight=1)
@@ -592,28 +584,6 @@ class EmulatorPanel:
             self.error_frame.grid_remove()
         self._schedule_content_resize()
 
-    def _arrange_body(self, width: int) -> None:
-        compact = width < max(900, self.sidebar.winfo_reqwidth() + 520)
-        if compact == self._compact:
-            return
-        self._compact = compact
-        if compact:
-            self.body.columnconfigure(0, weight=1)
-            self.body.columnconfigure(2, weight=0)
-            self.body.rowconfigure(0, weight=0)
-            self.body.rowconfigure(1, weight=1)
-            self.sidebar.grid(row=0, column=0, sticky="ew")
-            self.divider.grid_remove()
-            self.monitor.grid(row=1, column=0, sticky="nsew")
-        else:
-            self.body.columnconfigure(0, weight=0)
-            self.body.columnconfigure(2, weight=1)
-            self.body.rowconfigure(0, weight=1)
-            self.body.rowconfigure(1, weight=0)
-            self.sidebar.grid(row=0, column=0, sticky="ns")
-            self.divider.grid(row=0, column=1, sticky="ns")
-            self.monitor.grid(row=0, column=2, sticky="nsew")
-
     def _schedule_content_resize(self, *_args: str | tk.Event) -> None:
         if self._layout_id is None:
             self._layout_id = self.root.after_idle(self._resize_content)
@@ -622,7 +592,6 @@ class EmulatorPanel:
         self._layout_id = None
         canvas = self.content_canvas
         width = canvas.winfo_width()
-        self._arrange_body(width)
         height = max(canvas.winfo_height(), self.content.winfo_reqheight())
         canvas.itemconfigure(self.content_item, width=width, height=height)
         canvas.configure(scrollregion=(0, 0, width, height))

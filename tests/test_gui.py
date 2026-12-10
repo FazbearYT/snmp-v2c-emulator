@@ -79,45 +79,41 @@ def test_window_controls_real_application(window):
     pump_until(root, lambda: not panel.controller.active)
 
 
-def test_compact_panel_scrolls_to_chart_and_keeps_table_scrolling_separate(window, tmp_path):
+def test_panel_keeps_two_columns_and_scrolls_only_on_overflow(window):
     root, panel = window
-    root.geometry("850x650+0+0")
+    root.geometry("960x660+0+0")
     root.deiconify()
     root.update()
-    panel._show_report(
-        PanelSnapshot(report_path=tmp_path / "report.json", report_outcome="completed")
-    )
-    panel.error.set("\n".join(f"Ошибка в строке {row}" for row in range(24)))
+    assert panel.sidebar.winfo_x() < panel.monitor.winfo_x()
+    assert panel.sidebar.winfo_y() == panel.monitor.winfo_y()
+
+    # Simulate genuinely overflowing content without changing the shipped layout.
+    last_control = ttk.Button(panel.monitor, text="Проверка прокрутки")
+    last_control.grid(row=99, column=0, sticky="w", pady=(700, 0))
+    root.update_idletasks()
+    panel._schedule_content_resize()
     root.update_idletasks()
     canvas = panel.content_canvas
-
     assert panel.content_scrollbar.winfo_ismapped()
     assert canvas.yview()[0] == 0
-    for row in range(20):
-        panel.table.insert("", "end", values=(f"Показатель {row}", row))
+
     panel.table.event_generate("<MouseWheel>", delta=-120)
-    table_scrollbar = next(
-        widget
-        for widget in panel.table.master.winfo_children()
-        if isinstance(widget, ttk.Scrollbar)
-    )
-    table_scrollbar.event_generate("<MouseWheel>", delta=-120)
     panel.metric_picker.event_generate("<MouseWheel>", delta=-120)
     assert canvas.yview()[0] == 0
-    panel.error_frame.event_generate("<MouseWheel>", delta=-120)
+    panel.monitor.event_generate("<MouseWheel>", delta=-120)
     assert canvas.yview()[0] > 0
 
     canvas.yview_moveto(0)
-    panel.metric_picker.event_generate("<FocusIn>")
+    last_control.event_generate("<FocusIn>")
     root.update_idletasks()
     assert canvas.yview()[0] > 0
-    canvas.yview_moveto(1)
-    root.update_idletasks()
-    monitor_bottom = panel.monitor.winfo_rooty() + panel.monitor.winfo_height()
-    assert monitor_bottom <= canvas.winfo_rooty() + canvas.winfo_height()
+    assert (
+        last_control.winfo_rooty() + last_control.winfo_height()
+        <= canvas.winfo_rooty() + canvas.winfo_height()
+    )
 
-    panel.error.set("")
-    panel._show_report(PanelSnapshot())
+    last_control.destroy()
+    panel._schedule_content_resize()
     root.geometry("1060x900")
     root.update()
     assert canvas.yview() == (0.0, 1.0)
