@@ -422,6 +422,55 @@ def test_monitor_distinguishes_numeric_metrics_with_the_same_caption(window):
     assert panel.chart_value.get() == f"{cpu.value}%"
 
 
+@pytest.mark.parametrize(("prefix_length", "scrollable"), [(30, False), (180, True)])
+def test_chart_picker_exposes_the_end_of_long_metric_labels(window, prefix_length, scrollable):
+    root, panel = window
+    root.geometry("960x660+0+0")
+    root.deiconify()
+    metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()
+    prefix = "W" * prefix_length
+    first = replace(metrics[0], name=f"{prefix}-A")
+    second = replace(metrics[1], name=f"{prefix}-B")
+    panel._show_metrics(PanelSnapshot(metrics=(first, second), elapsed=0.1))
+    root.update()
+
+    picker = panel.metric_picker
+    picker_width = picker.winfo_width()
+    popup = root.tk.call("ttk::combobox::PopdownWindow", str(picker))
+    listbox = f"{popup}.f.l"
+    root.tk.call("ttk::combobox::Post", str(picker))
+    try:
+        root.update()
+        assert picker.winfo_width() == picker_width
+        assert root.tk.call("winfo", "rootx", popup) >= root.winfo_rootx()
+        assert root.tk.call("winfo", "width", popup) > picker_width
+        scrollbars = [
+            child
+            for child in root.tk.call("winfo", "children", f"{popup}.f")
+            if root.tk.call("winfo", "class", child) == "TScrollbar"
+            and str(root.tk.call(child, "cget", "-orient")) == "horizontal"
+        ]
+        if scrollable:
+            (scrollbar,) = scrollbars
+            assert root.tk.call("winfo", "ismapped", scrollbar)
+            assert root.tk.call(listbox, "xview")[1] < 1
+            command = root.tk.splitlist(root.tk.call(scrollbar, "cget", "-command"))
+            root.tk.call(*command, "moveto", 1)
+            assert root.tk.call(listbox, "xview")[1] == 1
+        else:
+            assert not any(root.tk.call("winfo", "ismapped", bar) for bar in scrollbars)
+            assert root.tk.call(listbox, "xview") == (0.0, 1.0)
+
+        root.tk.call(listbox, "selection", "clear", 0, "end")
+        root.tk.call(listbox, "selection", "set", 1)
+        root.tk.call("ttk::combobox::LBSelected", listbox)
+        root.update()
+        assert panel.selected_metric.get() == second.name
+        assert panel.chart_value.get() == str(second.value)
+    finally:
+        root.tk.call("ttk::combobox::Unpost", str(picker))
+
+
 def test_monitor_uses_consistent_labels_when_a_text_metric_matches_a_caption(window):
     _, panel = window
     metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()

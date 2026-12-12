@@ -16,7 +16,7 @@ from . import gui_theme as theme
 from .gui_console import SnmpConsoleWindow
 from .gui_controller import PROFILES, PanelController, PanelSnapshot, examples_directory
 from .gui_editor import ConfigEditor
-from .gui_widgets import PathEntry, Scrollbar, style_table_rows
+from .gui_widgets import PathEntry, Scrollbar, WideCombobox, style_table_rows
 from .logging_config import configure_logging
 
 LOGGER = logging.getLogger(__name__)
@@ -380,7 +380,7 @@ class EmulatorPanel:
         ttk.Label(chart_header, text="График показателя", style="SurfaceSection.TLabel").pack(
             side="left", padx=(0, 12)
         )
-        self.metric_picker = ttk.Combobox(
+        self.metric_picker = WideCombobox(
             chart_header, textvariable=self.selected_metric, state="readonly", width=24
         )
         self.metric_picker.pack(side="right")
