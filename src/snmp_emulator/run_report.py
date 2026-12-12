@@ -123,7 +123,8 @@ def _windows_reserved_name(name: str) -> bool:
 
 def _validate_windows_report_path(path: Path) -> None:
     literal_names = path.drive.startswith(("\\\\?\\", "\\\\.\\"))
-    names = path.parts[1:] if path.anchor else path.parts
+    names_path = path if literal_names else Path(os.path.normpath(path))
+    names = names_path.parts[1:] if names_path.anchor else names_path.parts
     for name in names:
         if name == "..":
             continue

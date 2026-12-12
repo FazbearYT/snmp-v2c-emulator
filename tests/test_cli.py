@@ -200,6 +200,14 @@ def test_accepts_literal_windows_report_paths(report_writer, tmp_path, filename)
         destination.unlink(missing_ok=True)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows normalizes parent traversal")
+def test_accepts_windows_report_path_after_parent_normalization(report_writer, tmp_path) -> None:
+    report = tmp_path / "report.json"
+    destination = tmp_path / "unused?" / ".." / report.name
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+    assert list(tmp_path.iterdir()) == [report]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Question marks are permitted in POSIX paths")
 def test_accepts_report_path_with_question_mark_on_posix(report_writer, tmp_path) -> None:
     destination = tmp_path / "report?.json"
