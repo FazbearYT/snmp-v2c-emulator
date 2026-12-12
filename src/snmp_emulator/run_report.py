@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
 from .config import EmulatorConfig
 
 MAX_REPORT_STEM_LENGTH = 48
+WINDOWS_INVALID_PATH_CHARACTERS = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 
 def utc_now() -> datetime:
@@ -113,14 +115,36 @@ def build_report(
     }
 
 
-def validate_report_destination(path: Path) -> None:
-    if path.exists() and not path.is_file():
-        raise OSError(f"report destination is not a regular file: {path}")
-    for parent in path.parents:
+def _windows_reserved_name(name: str) -> bool:
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(name)
+    return name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved()
+
+
+def _validate_windows_report_path(path: Path) -> None:
+    literal_names = path.drive.startswith(("\\\\?\\", "\\\\.\\"))
+    names = path.parts[1:] if path.anchor else path.parts
+    for name in names:
+        if name == "..":
+            continue
+        if WINDOWS_INVALID_PATH_CHARACTERS.search(name) or (
+            not literal_names and _windows_reserved_name(name)
+        ):
+            raise OSError(f"invalid Windows report path component {name!r}: {path}")
+
+
+def validate_report_destination(path: Path) -> Path:
+    if os.name == "nt":
+        _validate_windows_report_path(path)
+    destination = path.resolve()
+    if destination.exists() and not destination.is_file():
+        raise OSError(f"report destination is not a regular file: {destination}")
+    for parent in destination.parents:
         if parent.exists():
             if not parent.is_dir():
                 raise NotADirectoryError(f"report parent is not a directory: {parent}")
             break
+    return destination
 
 
 def save_report(path: Path, document: dict[str, Any]) -> None:

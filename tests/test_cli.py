@@ -1,11 +1,13 @@
 import asyncio
 import logging
 import signal
+import sys
 from pathlib import Path
 
 import pytest
 
 from snmp_emulator import __main__ as cli
+from snmp_emulator.run_report import save_report
 
 EXAMPLE_CONFIG = Path(__file__).parents[1] / "examples" / "device.yaml"
 JSON_DEVICE = EXAMPLE_CONFIG.with_suffix(".json")
@@ -144,6 +146,65 @@ def test_invalid_report_destination_is_rejected_before_application(
         expected = "report destination is not a regular file"
     assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 1
     assert expected in caplog.text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Reserved Windows path components")
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        "report?.json",
+        "missing/report?.json",
+        "bad?/missing/report.json",
+        "NUL.json",
+        "report.json:stream",
+        "report.json.",
+        "report.json ",
+    ],
+)
+def test_rejects_reserved_windows_report_path_before_start(
+    relative_path, monkeypatch, tmp_path, caplog
+) -> None:
+    def unexpected_application(config):
+        pytest.fail("invalid report location must not create application")
+
+    monkeypatch.setattr(cli, "EmulatorApplication", unexpected_application)
+    destination = tmp_path / relative_path
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 1
+    assert "invalid Windows report path component" in caplog.text
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.fixture
+def report_writer(monkeypatch) -> None:
+    class Application:
+        def __init__(self, config):
+            pass
+
+        def configure_report(self, *, scenario_id, path):
+            self.path = path
+
+        async def run(self):
+            save_report(self.path, {"outcome": "completed"})
+
+    monkeypatch.setattr(cli, "EmulatorApplication", Application)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Literal Windows path namespace")
+@pytest.mark.parametrize("filename", ["NUL.json", "report.json.", "report.json "])
+def test_accepts_literal_windows_report_paths(report_writer, tmp_path, filename) -> None:
+    destination = Path("\\\\?\\" + str(tmp_path.resolve())) / filename
+    try:
+        assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+        assert destination.is_file()
+    finally:
+        destination.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Question marks are permitted in POSIX paths")
+def test_accepts_report_path_with_question_mark_on_posix(report_writer, tmp_path) -> None:
+    destination = tmp_path / "report?.json"
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+    assert destination.is_file()
 
 
 def test_checks_configuration(capsys: pytest.CaptureFixture[str]) -> None:
