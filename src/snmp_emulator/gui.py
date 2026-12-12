@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import tkinter as tk
-from collections import deque
+from collections import Counter, deque
 from math import ceil, log10
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -777,6 +777,11 @@ class EmulatorPanel:
         if list(numeric) != self._numeric_names:
             self._numeric_names = list(numeric)
             labels = [METRIC_LABELS.get(name, name) for name in numeric]
+            label_counts = Counter(labels)
+            labels = [
+                name if label_counts[label] > 1 or label in numeric else label
+                for name, label in zip(numeric, labels, strict=True)
+            ]
             self.metric_picker.configure(values=labels)
             self.selected_metric.set(labels[0] if labels else "")
         if not self._history or snapshot.elapsed > self._history[-1][0]:

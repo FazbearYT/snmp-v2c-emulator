@@ -384,6 +384,28 @@ def test_chart_handles_counter64_values_with_a_small_difference(window):
     assert panel.chart_value.get() == str(2**64 - 1)
 
 
+def test_chart_picker_distinguishes_metrics_with_the_same_caption(window):
+    root, panel = window
+    metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()
+    cpu = next(metric for metric in metrics if metric.name == "cpu_usage")
+    temperature = next(metric for metric in metrics if metric.name == "temperature")
+    named_like_cpu = replace(cpu, name="Загрузка процессора", oid=metrics[-1].oid, value=73)
+    panel._show_metrics(PanelSnapshot(metrics=(cpu, named_like_cpu, temperature), elapsed=0.1))
+
+    labels = panel.metric_picker["values"]
+    assert labels == ("cpu_usage", "Загрузка процессора", "Температура")
+    assert panel.chart_value.get() == f"{cpu.value}%"
+
+    panel.metric_picker.current(1)
+    panel.metric_picker.event_generate("<<ComboboxSelected>>")
+    assert panel.chart_value.get() == "73"
+
+    panel.table.selection_set("cpu_usage")
+    root.update()
+    assert panel.metric_picker.current() == 0
+    assert panel.chart_value.get() == f"{cpu.value}%"
+
+
 def test_redesigned_profile_selector_and_monitor_stay_in_sync(window):
     root, panel = window
     panel.mode.set("preset")
