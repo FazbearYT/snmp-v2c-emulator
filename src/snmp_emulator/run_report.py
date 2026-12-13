@@ -6,6 +6,7 @@ No request history, credentials or SNMP community are retained in the report.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -16,6 +17,8 @@ from typing import Any
 from uuid import uuid4
 
 from .config import EmulatorConfig
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_REPORT_STEM_LENGTH = 48
 WINDOWS_INVALID_PATH_CHARACTERS = re.compile(r'[<>:"|?*\x00-\x1f]')
@@ -134,17 +137,75 @@ def _validate_windows_report_path(path: Path) -> None:
             raise OSError(f"invalid Windows report path component {name!r}: {path}")
 
 
+def _windows_volume_component_limit(directory: Path) -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_volume_path = kernel32.GetVolumePathNameW
+    get_volume_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_volume_path.restype = wintypes.BOOL
+    volume = ctypes.create_unicode_buffer(32768)
+    if not get_volume_path(str(directory), volume, len(volume)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    get_volume_information = kernel32.GetVolumeInformationW
+    get_volume_information.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    )
+    get_volume_information.restype = wintypes.BOOL
+    limit = wintypes.DWORD()
+    if not get_volume_information(volume.value, None, 0, None, ctypes.byref(limit), None, None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return limit.value
+
+
+def _validate_windows_report_lengths(path: Path, parent: Path) -> None:
+    try:
+        limit = _windows_volume_component_limit(parent)
+    except OSError as exc:
+        LOGGER.debug("cannot query report volume component limit for %s: %s", parent, exc)
+        return
+    if not limit:
+        return
+    for name in path.relative_to(parent).parts:
+        length = len(name.encode("utf-16-le", errors="surrogatepass")) // 2
+        if length > limit:
+            raise OSError(
+                f"report path component exceeds the volume limit ({length} > {limit} "
+                f"UTF-16 code units): {name!r}"
+            )
+
+
+def _existing_report_directory(path: Path) -> Path | None:
+    for parent in path.parents:
+        if parent.exists():
+            if not parent.is_dir():
+                raise NotADirectoryError(f"report parent is not a directory: {parent}")
+            return parent
+    return None
+
+
 def validate_report_destination(path: Path) -> Path:
     if os.name == "nt":
         _validate_windows_report_path(path)
     destination = path.resolve()
     if destination.exists() and not destination.is_file():
         raise OSError(f"report destination is not a regular file: {destination}")
-    for parent in destination.parents:
-        if parent.exists():
-            if not parent.is_dir():
-                raise NotADirectoryError(f"report parent is not a directory: {parent}")
-            break
+    parent = _existing_report_directory(destination)
+    if os.name == "nt":
+        write_path = path.parent.resolve() / path.name
+        if write_path.parent != destination.parent:
+            parent = _existing_report_directory(write_path)
+        if parent is not None:
+            _validate_windows_report_lengths(write_path, parent)
     return destination
 
 

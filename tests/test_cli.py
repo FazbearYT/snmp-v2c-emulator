@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from snmp_emulator import __main__ as cli
+from snmp_emulator import run_report
 from snmp_emulator.run_report import save_report
 
 EXAMPLE_CONFIG = Path(__file__).parents[1] / "examples" / "device.yaml"
@@ -174,6 +175,28 @@ def test_rejects_reserved_windows_report_path_before_start(
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows volume component length")
+@pytest.mark.parametrize("kind", ["file", "directory", "non-bmp"])
+def test_rejects_overlong_windows_report_component_before_start(
+    kind, monkeypatch, tmp_path, caplog
+) -> None:
+    def unexpected_application(config):
+        pytest.fail("overlong report component must be rejected before creating application")
+
+    limit = run_report._windows_volume_component_limit(tmp_path)
+    suffix = ".json"
+    names = {
+        "file": "x" * (limit + 1 - len(suffix)) + suffix,
+        "directory": "x" * (limit + 1) + "/nested/report.json",
+        "non-bmp": "\U00010400" * ((limit - len(suffix)) // 2 + 1) + suffix,
+    }
+    monkeypatch.setattr(cli, "EmulatorApplication", unexpected_application)
+    destination = tmp_path / names[kind]
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 1
+    assert f"> {limit} UTF-16 code units" in caplog.text
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.fixture
 def report_writer(monkeypatch) -> None:
     class Application:
@@ -198,6 +221,35 @@ def test_accepts_literal_windows_report_paths(report_writer, tmp_path, filename)
         assert destination.is_file()
     finally:
         destination.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows volume component length")
+def test_accepts_windows_report_at_volume_component_limit(report_writer, tmp_path) -> None:
+    parent = Path("\\\\?\\" + str(tmp_path.resolve()))
+    limit = run_report._windows_volume_component_limit(parent)
+    suffix = ".json"
+    filename = "x" * (limit - len(suffix)) + suffix
+    destination = parent / filename
+    try:
+        assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+        assert destination.is_file()
+    finally:
+        destination.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows volume component length")
+def test_accepts_windows_report_if_volume_query_is_unavailable(
+    report_writer, monkeypatch, tmp_path, caplog
+) -> None:
+    def unavailable_volume(directory):
+        raise OSError("volume information unavailable")
+
+    monkeypatch.setattr(run_report, "_windows_volume_component_limit", unavailable_volume)
+    caplog.set_level(logging.DEBUG, logger=run_report.__name__)
+    destination = tmp_path / "report.json"
+    assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+    assert destination.is_file()
+    assert "cannot query report volume component limit" in caplog.text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows normalizes parent traversal")
