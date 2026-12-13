@@ -50,7 +50,10 @@ def validate_snmp_value(data_type: SnmpDataType, value: Any) -> Any:
     if data_type is SnmpDataType.IP_ADDRESS:
         if not isinstance(value, str):
             raise ValueError("IpAddress value must be a string")
-        return str(ipaddress.IPv4Address(value))
+        try:
+            return str(ipaddress.IPv4Address(value))
+        except ValueError as exc:
+            raise ValueError("IpAddress value must be an IPv4 address") from exc
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{data_type.value} value must be an integer")
     if data_type is SnmpDataType.INTEGER:

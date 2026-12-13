@@ -129,10 +129,16 @@ def test_repeat_reset_without_active_action_is_logged(metric_logs) -> None:
     assert metric_logs.messages == [f"metric cpu oid={OID} changed: 90 -> 10 (scenario=cycle)"]
 
 
-def test_each_changed_metric_has_its_own_values_oid_and_scenario(metric_logs) -> None:
+def test_touched_metrics_are_logged_in_oid_order_without_snapshotting_the_store(
+    metric_logs, monkeypatch
+) -> None:
     status_oid = "1.3.6.1.4.1.55555.2.0"
+    untouched = Metric(
+        "untouched", ObjectIdentifier.parse("1.3.6.1.4.1.55555.3.0"), SnmpDataType.INTEGER32, 99
+    )
     store = MetricStore(
         [
+            untouched,
             Metric("cpu", ObjectIdentifier.parse(OID), SnmpDataType.INTEGER32, 10),
             Metric("status", ObjectIdentifier.parse(status_oid), SnmpDataType.OCTET_STRING, "down"),
         ]
@@ -140,13 +146,18 @@ def test_each_changed_metric_has_its_own_values_oid_and_scenario(metric_logs) ->
     engine = ScenarioEngine(
         store,
         (
-            Scenario("load", (SetAction("cpu", 0, 30),)),
             Scenario("recovery", (SetAction("status", 0, "up"),)),
+            Scenario("load", (SetAction("cpu", 0, 30),)),
         ),
     )
 
+    def unexpected_snapshot() -> None:
+        pytest.fail("scenario tick must not copy the whole store")
+
+    monkeypatch.setattr(store, "snapshot", unexpected_snapshot)
     engine.tick()
 
+    assert untouched.value == 99
     assert metric_logs.messages == [
         f"metric cpu oid={OID} changed: 10 -> 30 (scenario=load)",
         f"metric status oid={status_oid} changed: 'down' -> 'up' (scenario=recovery)",

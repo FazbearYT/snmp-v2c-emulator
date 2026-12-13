@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from collections.abc import Callable
 from typing import Any
 
 from pyasn1.codec.ber import encoder
@@ -421,7 +422,7 @@ class SnmpAgent:
             self._transport._unavailable = unavailable
         LOGGER.info("SNMP availability changed: %s", "unavailable" if unavailable else "available")
 
-    async def start(self) -> None:
+    async def start(self, *, before_receiving: Callable[[], None] | None = None) -> None:
         async with self._lifecycle_lock:
             if self._engine is not None:
                 raise RuntimeError("SNMP agent is already running")
@@ -438,7 +439,6 @@ class SnmpAgent:
                     V2cMessage,
                     counters=self.request_counters,
                 )
-                transport.open_server_mode(sock=server_socket)
                 config.add_transport(
                     snmp_engine,
                     udp.DOMAIN_NAME,
@@ -466,15 +466,20 @@ class SnmpAgent:
                 V2cGetCommandResponder(snmp_engine, snmp_context, community=community)
                 V2cNextCommandResponder(snmp_engine, snmp_context, community=community)
                 V2cBulkCommandResponder(snmp_engine, snmp_context, community=community)
+                self._unavailable = False
+                self._transport = transport
+                if before_receiving is not None:
+                    before_receiving()
+                transport.open_server_mode(sock=server_socket)
                 await transport.wait_ready()
             except BaseException:
+                self._transport = None
+                self._unavailable = False
                 if snmp_engine is not None:
                     snmp_engine.close_dispatcher()
                 server_socket.close()
                 raise
             self._engine = snmp_engine
-            self._transport = transport
-            self._unavailable = False
 
     async def stop(self) -> None:
         async with self._lifecycle_lock:

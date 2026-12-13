@@ -12,6 +12,7 @@ from ..config import (
     SetActionConfig,
     StepActionConfig,
 )
+from ..domain.metric import Metric
 from ..domain.store import MetricStore
 from .actions import (
     Action,
@@ -112,14 +113,38 @@ class ScenarioEngine:
     def tick(self) -> bool:
         if self._started_at is None:
             self.start()
-        previous_values = {metric.name: metric.value for metric in self.store.snapshot()}
-        metric_scenarios: dict[str, str] = {}
         elapsed = decimal_number(self.clock.now()) - self._started_at
-        completed = self.duration is not None and elapsed >= decimal_number(self.duration)
-        if self.duration is not None:
-            elapsed = min(elapsed, decimal_number(self.duration))
-            tick_index, _ = decimal_divmod(elapsed, decimal_number(self.tick_interval))
-            elapsed = tick_index * decimal_number(self.tick_interval)
+        return self._advance(elapsed) is None
+
+    def _advance(self, elapsed: Decimal) -> Decimal | None:
+        interval = decimal_number(self.tick_interval)
+        duration = decimal_number(self.duration) if self.duration is not None else None
+        tick_elapsed = elapsed if duration is None else min(elapsed, duration)
+        tick_index, _ = decimal_divmod(tick_elapsed, interval)
+        scheduled_elapsed = tick_index * interval
+        self._apply_tick(tick_elapsed if duration is None else scheduled_elapsed)
+        next_elapsed = scheduled_elapsed + interval
+        if duration is None:
+            return next_elapsed
+        return min(next_elapsed, duration) if elapsed < duration else None
+
+    def apply_initial_tick(self) -> None:
+        self.start()
+        self._apply_tick(Decimal(0))
+
+    def _apply_tick(self, elapsed: Decimal) -> None:
+        log_changes = LOGGER.isEnabledFor(logging.INFO)
+        assignments: dict[str, tuple[Metric, object, str]] = {}
+
+        def update_metric(name: str, value: object, scenario_name: str) -> None:
+            metric = self.store.get_by_name(name)
+            if metric is None:
+                raise KeyError(name)
+            if log_changes:
+                previous = assignments[name][1] if name in assignments else metric.value
+                assignments[name] = metric, previous, scenario_name
+            metric.update(value)
+
         for scenario in self.scenarios:
             local_elapsed = elapsed
             if scenario.repeat_every is not None:
@@ -127,36 +152,41 @@ class ScenarioEngine:
                 cycle, local_elapsed = decimal_divmod(elapsed, repeat_every)
                 if cycle != self._scenario_cycles[scenario.name]:
                     for metric_name, value in self._scenario_baselines[scenario.name].items():
-                        self.store.update(metric_name, value)
-                        metric_scenarios[metric_name] = scenario.name
+                        update_metric(metric_name, value, scenario.name)
                     self._scenario_cycles[scenario.name] = cycle
             for action in scenario.actions:
                 active, value = action.value_at(local_elapsed)
                 if active:
-                    self.store.update(action.metric, value)
-                    metric_scenarios[action.metric] = scenario.name
-        for metric in self.store.snapshot():
-            previous_value = previous_values[metric.name]
-            if metric.value != previous_value:
-                LOGGER.info(
-                    "metric %s oid=%s changed: %r -> %r (scenario=%s)",
-                    metric.name,
-                    metric.oid,
-                    previous_value,
-                    metric.value,
-                    metric_scenarios[metric.name],
-                )
-        return completed
+                    update_metric(action.metric, value, scenario.name)
+        changes = sorted(
+            (
+                assignment
+                for assignment in assignments.values()
+                if assignment[0].value != assignment[1]
+            ),
+            key=lambda assignment: assignment[0].oid,
+        )
+        for metric, previous, scenario_name in changes:
+            LOGGER.info(
+                "metric %s oid=%s changed: %r -> %r (scenario=%s)",
+                metric.name,
+                metric.oid,
+                previous,
+                metric.value,
+                scenario_name,
+            )
 
     async def run(self) -> None:
         self.start()
+        await self.run_started()
+
+    async def run_started(self) -> None:
+        if self._started_at is None:
+            raise RuntimeError("scenario clock has not been started")
         while True:
-            if self.tick():
-                return
             elapsed = decimal_number(self.clock.now()) - self._started_at
-            tick_index, _ = decimal_divmod(elapsed, decimal_number(self.tick_interval))
-            next_elapsed = (tick_index + 1) * decimal_number(self.tick_interval)
-            if self.duration is not None:
-                next_elapsed = min(next_elapsed, decimal_number(self.duration))
+            next_elapsed = self._advance(elapsed)
+            if next_elapsed is None:
+                return
             delay = self._started_at + next_elapsed - decimal_number(self.clock.now())
             await asyncio.sleep(max(0.0, float(delay)))

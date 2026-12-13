@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import queue
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,15 @@ def test_parse_command(command, operation, oid, metrics):
     assert request.operation == operation
     assert request.oid == oid
     assert request.repetitions == (8 if operation == "GETBULK" else 5)
+
+
+@pytest.mark.parametrize("operation", ["GET", "GETNEXT", "WALK"])
+def test_parse_and_complete_metric_name_with_spaces(operation, metrics):
+    metric = replace(metrics[0], name="Входящий  трафик")
+    assert parse_request(f"{operation}   {metric.name}  ", (metric,)).oid == str(metric.oid)
+    assert suggestions(f"{operation} ВХОДЯЩИЙ  Т", (metric,)) == [
+        (f"{metric.name} · {metric.oid}", f"{operation} {metric.oid}")
+    ]
 
 
 @pytest.mark.parametrize(

@@ -120,7 +120,7 @@ async def test_cancelled_start_has_no_successful_lifecycle_records(profile, capl
     entered = asyncio.Event()
 
     class PausedAgent:
-        async def start(self):
+        async def start(self, *, before_receiving):
             entered.set()
             await asyncio.Event().wait()
 

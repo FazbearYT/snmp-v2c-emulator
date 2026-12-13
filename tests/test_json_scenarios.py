@@ -201,6 +201,37 @@ async def test_run_uses_absolute_deadlines_and_stops_at_duration(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_slow_tick_yields_then_applies_latest_due_value(monkeypatch) -> None:
+    config = configuration({"type": "step", "step": 1, "limit": 100}, 0.5)
+    clock = ManualClock()
+    store = build_store(config)
+    engine = ScenarioEngine(
+        store, build_scenarios(config.scenarios), clock, tick_interval=0.1, duration=0.5
+    )
+    observed_ticks = []
+    waits = []
+    apply_tick = engine._apply_tick
+
+    def apply_slow_tick(elapsed: Decimal) -> None:
+        observed_ticks.append(elapsed)
+        apply_tick(elapsed)
+        if elapsed == Decimal("0.1"):
+            clock.value = Decimal("0.44")
+
+    async def simulate_wait(delay: float) -> None:
+        waits.append((clock.value, delay, store.get_by_name("cpu").value))
+        clock.value += Decimal(str(delay))
+
+    monkeypatch.setattr(engine, "_apply_tick", apply_slow_tick)
+    monkeypatch.setattr(asyncio, "sleep", simulate_wait)
+    await engine.run()
+
+    assert observed_ticks == list(map(Decimal, ("0", "0.1", "0.4", "0.5")))
+    assert waits == [(Decimal("0"), 0.1, 10), (Decimal("0.44"), 0, 11), (Decimal("0.44"), 0.06, 14)]
+    assert store.get_by_name("cpu").value == 15
+
+
+@pytest.mark.asyncio
 async def test_crossing_duration_during_tick_does_not_skip_final_value(monkeypatch) -> None:
     config = configuration({"type": "step", "step": 1, "limit": 100}, 0.3)
     readings = iter(map(Decimal, ("0", "0.299", "0.301", "0.302", "0.303")))
