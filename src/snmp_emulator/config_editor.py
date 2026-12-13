@@ -174,15 +174,21 @@ def _check_distinct_paths(device: Path, scenario: Path) -> None:
         raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
 
 
-def _destination_lock_key(destination: Path) -> bytes:
+def _destination_lock_keys(destination: Path) -> set[bytes]:
     name = os.path.normcase(destination)
-    if os.name == "nt" and name.startswith(WINDOWS_LITERAL_PATH_PREFIXES):
+    names = {name}
+    if os.name == "nt":
         drive = destination.drive
-        if drive[4:8].lower() == "unc\\":
-            name = "\\\\" + name[8:]
-        elif len(drive) == 6 and drive.endswith(":"):
-            name = name[4:]
-    return os.fsencode(name)
+        if name.startswith(WINDOWS_LITERAL_PATH_PREFIXES):
+            if drive[4:8].lower() == "unc\\":
+                ordinary = "\\\\" + name[8:]
+                names.update((ordinary, "\\\\?\\unc\\" + name[8:]))
+            elif len(drive) == 6 and drive.endswith(":"):
+                ordinary = name[4:]
+                names.update((ordinary, "\\\\?\\" + ordinary))
+        else:
+            names.add(os.path.normcase(filesystem_path(destination)))
+    return {os.fsencode(alias) for alias in names}
 
 
 @contextmanager
@@ -193,9 +199,13 @@ def _lock_destinations(destinations: tuple[Path, Path]) -> Iterator[None]:
         cache_root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     lock_directory = cache_root / "snmp-v2c-emulator" / "config-locks"
     lock_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    keyed_destinations = {
+        key: destination
+        for destination in destinations
+        for key in _destination_lock_keys(destination)
+    }
     with ExitStack() as locks:
-        for destination in sorted(destinations, key=_destination_lock_key):
-            path_key = _destination_lock_key(destination)
+        for path_key, destination in sorted(keyed_destinations.items()):
             lock_path = lock_directory / sha256(path_key).hexdigest()
             lock_file = locks.enter_context(lock_path.open("a+b"))
             try:

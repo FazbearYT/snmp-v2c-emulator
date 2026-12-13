@@ -12,6 +12,7 @@ import pytest
 from snmp_emulator.config import ConfigurationError
 from snmp_emulator.config_editor import (
     EditorValidationError,
+    _destination_lock_keys,
     read_device,
     read_scenario,
     save_pair,
@@ -199,6 +200,20 @@ def test_new_paths_may_alias_on_the_filesystem(
         save_pair(device_path, scenario_path, device, scenario)
 
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path aliases")
+@pytest.mark.parametrize(
+    ("ordinary", "extended"),
+    [
+        (r"C:\reports\device.json", r"\\?\C:\reports\device.json"),
+        (r"\\server.invalid\share\device.json", r"\\?\UNC\server.invalid\share\device.json"),
+    ],
+)
+def test_windows_destination_locks_keep_both_legacy_keys(ordinary, extended) -> None:
+    expected = {os.fsencode(os.path.normcase(path)) for path in (ordinary, extended)}
+    assert _destination_lock_keys(Path(ordinary)) == expected
+    assert _destination_lock_keys(Path(extended)) == expected
 
 
 def test_concurrent_save_cannot_replace_a_shared_destination(
