@@ -22,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 
 MAX_REPORT_STEM_LENGTH = 48
 WINDOWS_INVALID_PATH_CHARACTERS = re.compile(r'[<>:"|?*\x00-\x1f]')
+WINDOWS_LITERAL_PATH_PREFIXES = ("\\\\?\\", "\\\\.\\")
 
 
 def utc_now() -> datetime:
@@ -124,8 +125,19 @@ def _windows_reserved_name(name: str) -> bool:
     return name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved()
 
 
+def _report_io_path(path: Path) -> Path:
+    if os.name != "nt" or path.drive.startswith(WINDOWS_LITERAL_PATH_PREFIXES):
+        return path
+    absolute = Path(os.path.abspath(path))
+    if any(_windows_reserved_name(name) for name in absolute.parts[1:]):
+        return path
+    if absolute.drive.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + str(absolute)[2:])
+    return Path("\\\\?\\" + str(absolute))
+
+
 def _validate_windows_report_path(path: Path) -> None:
-    literal_names = path.drive.startswith(("\\\\?\\", "\\\\.\\"))
+    literal_names = path.drive.startswith(WINDOWS_LITERAL_PATH_PREFIXES)
     names_path = path if literal_names else Path(os.path.normpath(path))
     names = names_path.parts[1:] if names_path.anchor else names_path.parts
     for name in names:
@@ -196,12 +208,13 @@ def _existing_report_directory(path: Path) -> Path | None:
 def validate_report_destination(path: Path) -> Path:
     if os.name == "nt":
         _validate_windows_report_path(path)
-    destination = path.resolve()
+    io_path = _report_io_path(path)
+    destination = io_path.resolve()
     if destination.exists() and not destination.is_file():
         raise OSError(f"report destination is not a regular file: {destination}")
     parent = _existing_report_directory(destination)
     if os.name == "nt":
-        write_path = path.parent.resolve() / path.name
+        write_path = io_path.parent.resolve() / io_path.name
         if write_path.parent != destination.parent:
             parent = _existing_report_directory(write_path)
         if parent is not None:
@@ -211,7 +224,7 @@ def validate_report_destination(path: Path) -> Path:
 
 def save_report(path: Path, document: dict[str, Any]) -> None:
     """Write to a temporary file and replace the destination atomically."""
-    path = Path(path)
+    path = _report_io_path(Path(path))
     temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

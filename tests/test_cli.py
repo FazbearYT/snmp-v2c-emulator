@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import signal
 import sys
@@ -210,6 +211,57 @@ def report_writer(monkeypatch) -> None:
             save_report(self.path, {"outcome": "completed"})
 
     monkeypatch.setattr(cli, "EmulatorApplication", Application)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows legacy total-path limit")
+@pytest.mark.parametrize("relative", [False, True])
+def test_saves_ordinary_long_windows_report(report_writer, tmp_path, monkeypatch, relative) -> None:
+    monkeypatch.chdir(tmp_path)
+    components = (Path("reports-" + "x" * 100), Path("каталог-" + "y" * 150))
+    report = components[0] / components[1] / "report.json"
+    extended = Path("\\\\?\\" + str(tmp_path.resolve())) / report
+    destination = components[0] / ".." / report if relative else tmp_path / report
+    try:
+        assert len(str(extended)) > 264
+        assert cli.main(["--config", str(EXAMPLE_CONFIG), "--report-file", str(destination)]) == 0
+        assert json.loads(extended.read_text(encoding="utf-8")) == {"outcome": "completed"}
+    finally:
+        extended.unlink(missing_ok=True)
+        for directory in (extended.parent, extended.parent.parent):
+            if directory.is_dir():
+                directory.rmdir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows legacy total-path limit")
+def test_long_windows_report_hard_link_to_config_is_rejected(monkeypatch, tmp_path, caplog) -> None:
+    def unexpected_application(config):
+        pytest.fail(
+            "an alias of the input configuration must be rejected before creating application"
+        )
+
+    monkeypatch.setattr(cli, "EmulatorApplication", unexpected_application)
+    source = tmp_path / "device.yaml"
+    original = EXAMPLE_CONFIG.read_bytes()
+    source.write_bytes(original)
+    report = Path("x" * 110) / ("y" * 150) / "report.json"
+    extended = Path("\\\\?\\" + str(tmp_path.resolve())) / report
+    extended.parent.mkdir(parents=True)
+    try:
+        extended.hardlink_to(Path("\\\\?\\" + str(source.resolve())))
+        assert cli.main(["--config", str(source), "--report-file", str(tmp_path / report)]) == 2
+        assert "report destination must differ from input configuration" in caplog.text
+        assert source.read_bytes() == original
+        assert extended.samefile(source)
+    finally:
+        extended.unlink(missing_ok=True)
+        extended.parent.rmdir()
+        extended.parent.parent.rmdir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows UNC namespace")
+def test_windows_report_io_path_keeps_unc_share_and_normalizes_relative_components() -> None:
+    path = Path(r"\\server.invalid\reports\unused\..\report.json")
+    assert str(run_report._report_io_path(path)) == r"\\?\UNC\server.invalid\reports\report.json"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Literal Windows path namespace")
