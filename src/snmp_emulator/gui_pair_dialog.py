@@ -10,6 +10,7 @@ from .config import ConfigurationError
 from .config_editor import read_device, read_scenario
 from .gui_theme import BORDER, FOCUS, RED, SURFACE, apply_theme
 from .gui_widgets import PathEntry, Scrollbar
+from .paths import filesystem_path
 
 
 class PairDialog(tk.Toplevel):
@@ -112,7 +113,7 @@ class PairDialog(tk.Toplevel):
         current = self.paths[index].get()
         other = self.paths[1 - index].get()
         initial = Path(current or other).parent if current or other else self.directory
-        if not initial.is_dir():
+        if not filesystem_path(initial).is_dir():
             initial = self.directory
         options = {
             "parent": self,
@@ -145,10 +146,12 @@ class PairDialog(tk.Toplevel):
     def confirm(self) -> None:
         device, scenario = (Path(value.get()) for value in self.paths)
         try:
-            if device.resolve() == scenario.resolve():
+            if filesystem_path(device).resolve() == filesystem_path(scenario).resolve():
                 raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
             if self.saving:
-                existing = "\n".join(str(path) for path in (device, scenario) if path.is_file())
+                existing = "\n".join(
+                    str(path) for path in (device, scenario) if filesystem_path(path).is_file()
+                )
                 if existing and not messagebox.askyesno(
                     "Заменить файлы?", f"Заменить существующие файлы?\n\n{existing}", parent=self
                 ):

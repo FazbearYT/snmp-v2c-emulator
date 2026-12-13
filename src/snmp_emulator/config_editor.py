@@ -26,6 +26,7 @@ from .json_config import (
     json_error_location,
     read_json,
 )
+from .paths import WINDOWS_LITERAL_PATH_PREFIXES, filesystem_path
 
 if os.name == "nt":
     import msvcrt
@@ -173,6 +174,17 @@ def _check_distinct_paths(device: Path, scenario: Path) -> None:
         raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
 
 
+def _destination_lock_key(destination: Path) -> bytes:
+    name = os.path.normcase(destination)
+    if os.name == "nt" and name.startswith(WINDOWS_LITERAL_PATH_PREFIXES):
+        drive = destination.drive
+        if drive[4:8].lower() == "unc\\":
+            name = "\\\\" + name[8:]
+        elif len(drive) == 6 and drive.endswith(":"):
+            name = name[4:]
+    return os.fsencode(name)
+
+
 @contextmanager
 def _lock_destinations(destinations: tuple[Path, Path]) -> Iterator[None]:
     if os.name == "nt":
@@ -182,8 +194,8 @@ def _lock_destinations(destinations: tuple[Path, Path]) -> Iterator[None]:
     lock_directory = cache_root / "snmp-v2c-emulator" / "config-locks"
     lock_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as locks:
-        for destination in sorted(destinations):
-            path_key = os.fsencode(os.path.normcase(destination))
+        for destination in sorted(destinations, key=_destination_lock_key):
+            path_key = _destination_lock_key(destination)
             lock_path = lock_directory / sha256(path_key).hexdigest()
             lock_file = locks.enter_context(lock_path.open("a+b"))
             try:
@@ -263,8 +275,8 @@ def save_pair(
 ) -> None:
     validate_pair(device, scenario)
     try:
-        device_file = Path(device_path).resolve()
-        scenario_file = Path(scenario_path).resolve()
+        device_file = filesystem_path(Path(device_path)).resolve()
+        scenario_file = filesystem_path(Path(scenario_path)).resolve()
         _check_distinct_paths(device_file, scenario_file)
         device_text = json.dumps(device, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
         scenario_text = json.dumps(scenario, ensure_ascii=False, allow_nan=False, indent=2) + "\n"

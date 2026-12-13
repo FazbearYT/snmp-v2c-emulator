@@ -18,6 +18,7 @@ from snmp_emulator.config_editor import (
     validate_pair,
 )
 from snmp_emulator.json_config import load_json_config
+from snmp_emulator.paths import filesystem_path
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 
@@ -184,10 +185,12 @@ def test_new_paths_may_alias_on_the_filesystem(
     samefile = Path.samefile
 
     def path_exists(path: Path) -> bool:
-        return exists(device_path if path == scenario_path else path)
+        return exists(device_path if path == filesystem_path(scenario_path) else path)
 
     def same_file(path: Path, other: Path) -> bool:
-        return (path == device_path and other == scenario_path) or samefile(path, other)
+        return (
+            path == filesystem_path(device_path) and other == filesystem_path(scenario_path)
+        ) or samefile(path, other)
 
     monkeypatch.setattr(Path, "exists", path_exists)
     monkeypatch.setattr(Path, "samefile", same_file)
@@ -216,7 +219,7 @@ def test_concurrent_save_cannot_replace_a_shared_destination(
     replace = Path.replace
 
     def pause_scenario_replace(source: Path, target: Path) -> Path:
-        if target == scenario_path:
+        if target == filesystem_path(scenario_path):
             before_scenario_replace.set()
             assert finish_saving.wait(10)
         return replace(source, target)
@@ -244,7 +247,7 @@ except ConfigurationError as exc:
                     str(EXAMPLES / "device-10.json"),
                     str(EXAMPLES / "variable-load.json"),
                     str(competing_path),
-                    str(scenario_path),
+                    str(filesystem_path(scenario_path)),
                 ],
                 env=os.environ
                 | {
@@ -288,7 +291,7 @@ def test_failed_second_replace_restores_device(
     replace = Path.replace
 
     def replace_path(source: Path, target: Path) -> Path:
-        if target == scenario_path:
+        if target == filesystem_path(scenario_path):
             raise PermissionError("test write failure")
         return replace(source, target)
 
@@ -319,14 +322,14 @@ def test_failed_rollback_leaves_recovery_information(
     unlink = Path.unlink
 
     def replace_path(source: Path, target: Path) -> Path:
-        if target == scenario_path:
+        if target == filesystem_path(scenario_path):
             raise PermissionError("scenario is locked")
         if source.name == "device-old.json":
             raise PermissionError("device is locked")
         return replace(source, target)
 
     def unlink_path(path: Path, missing_ok: bool = False) -> None:
-        if path == device_path:
+        if path == filesystem_path(device_path):
             raise PermissionError("device is locked")
         unlink(path, missing_ok=missing_ok)
 

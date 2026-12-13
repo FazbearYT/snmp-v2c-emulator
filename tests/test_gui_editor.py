@@ -1,5 +1,8 @@
 import json
+import sys
+from pathlib import Path
 
+import pytest
 from installed_smoke import reserve_udp_port
 from test_gui import pump_until, tk
 from test_gui import window as window
@@ -281,6 +284,58 @@ def test_open_dialog_keeps_incompatible_paths_available_for_correction(
     assert editor.paths == (device, scenario)
     assert dialog.paths[1].get() == str(incompatible)
     click(dialog, "Отмена")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows legacy path limit")
+def test_editor_confirms_and_reopens_a_pair_on_an_ordinary_long_windows_path(
+    window, tmp_path, monkeypatch
+):
+    root, panel = window
+    editor = open_step_editor(panel)
+    port = reserve_udp_port()
+    editor.agent.variables["port"].set(str(port))
+    relative = Path("x" * 100) / ("y" * 150)
+    ordinary = tmp_path / relative
+    extended = Path("\\\\?\\" + str(tmp_path.resolve())) / relative
+    extended.mkdir(parents=True)
+    device, scenario = ordinary / "device.json", ordinary / "scenario.json"
+    device_io, scenario_io = extended / device.name, extended / scenario.name
+    device_io.write_bytes(b"old device")
+    scenario_io.write_bytes(b"old scenario")
+    answers = iter([False, True])
+    prompts = []
+
+    def confirm(_title, message, **_kwargs):
+        prompts.append(message)
+        return next(answers)
+
+    monkeypatch.setattr(gui_pair_dialog.messagebox, "askyesno", confirm)
+    try:
+        dialog = choose_paths(editor, monkeypatch, device, scenario, saving=True)
+        dialog.confirm_button.invoke()
+        assert len(prompts) == 1
+        assert device_io.read_bytes() == b"old device"
+        assert scenario_io.read_bytes() == b"old scenario"
+        dialog.confirm_button.invoke()
+        assert not editor.window.winfo_exists()
+        assert panel.selected_paths() == (device, scenario)
+        assert len(prompts) == 2
+        assert all(str(device) in message and str(scenario) in message for message in prompts)
+
+        panel.open_editor()
+        assert panel.editor.validate() is not None
+        click(panel.editor.window, "Закрыть")
+        panel.start_button.invoke()
+        pump_until(root, lambda: panel.controller.snapshot().state == "running")
+        assert panel.controller.snapshot().address == f"127.0.0.1:{port}"
+        assert sorted(path.name for path in extended.iterdir()) == ["device.json", "scenario.json"]
+    finally:
+        panel.controller.stop()
+        pump_until(root, lambda: not panel.controller.active)
+        device_io.unlink(missing_ok=True)
+        scenario_io.unlink(missing_ok=True)
+        extended.rmdir()
+        extended.parent.rmdir()
 
 
 def test_save_confirms_replacing_both_files_together(window, tmp_path, monkeypatch):
