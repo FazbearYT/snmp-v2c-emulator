@@ -20,6 +20,7 @@ from .config import (
 )
 from .domain.oid import ObjectIdentifier
 from .domain.types import validate_snmp_value
+from .paths import filesystem_path
 
 Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
@@ -254,7 +255,7 @@ def read_json(path: str | Path) -> Any:
     source = Path(path)
     try:
         return json.loads(
-            source.read_text(encoding="utf-8"),
+            filesystem_path(source).read_text(encoding="utf-8"),
             object_pairs_hook=unique_json_object,
             parse_constant=reject_json_constant,
         )

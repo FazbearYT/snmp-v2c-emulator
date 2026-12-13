@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import tkinter as tk
-from collections import deque
+from collections import Counter, deque
 from math import ceil, log10
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -16,7 +16,7 @@ from . import gui_theme as theme
 from .gui_console import SnmpConsoleWindow
 from .gui_controller import PROFILES, PanelController, PanelSnapshot, examples_directory
 from .gui_editor import ConfigEditor
-from .gui_widgets import PathEntry, Scrollbar, style_table_rows
+from .gui_widgets import PathEntry, Scrollbar, WideCombobox, style_table_rows
 from .logging_config import configure_logging
 
 LOGGER = logging.getLogger(__name__)
@@ -85,6 +85,7 @@ class EmulatorPanel:
         self._controls_state: tuple[bool, bool, bool] | None = None
         self._history: deque[tuple[float, dict[str, int]]] = deque(maxlen=600)
         self._numeric_names: list[str] = []
+        self._metric_labels: dict[str, str] = {}
         self._examples = examples_directory()
         self.mode = tk.StringVar(root, "preset")
         self.profile = tk.StringVar(root, next(iter(PROFILES)))
@@ -379,7 +380,7 @@ class EmulatorPanel:
         ttk.Label(chart_header, text="График показателя", style="SurfaceSection.TLabel").pack(
             side="left", padx=(0, 12)
         )
-        self.metric_picker = ttk.Combobox(
+        self.metric_picker = WideCombobox(
             chart_header, textvariable=self.selected_metric, state="readonly", width=24
         )
         self.metric_picker.pack(side="right")
@@ -744,7 +745,7 @@ class EmulatorPanel:
             if index < len(names):
                 name = names[index]
                 text = f"{numeric[name]}{METRIC_UNITS.get(name, '')}"
-                caption.configure(text=METRIC_LABELS.get(name, name))
+                caption.configure(text=self._metric_labels[name])
                 value.configure(
                     text=text, style="Value.TLabel" if len(text) <= 9 else "SurfaceSection.TLabel"
                 )
@@ -753,10 +754,20 @@ class EmulatorPanel:
                 value.configure(text="—", style="Value.TLabel")
 
     def _show_metrics(self, snapshot: PanelSnapshot) -> None:
+        metric_names = tuple(metric.name for metric in snapshot.metrics)
+        labels_changed = metric_names != tuple(self._metric_labels)
+        if labels_changed:
+            captions = {name: METRIC_LABELS.get(name, name) for name in metric_names}
+            caption_counts = Counter(captions.values())
+            self._metric_labels = {
+                name: name if caption_counts[caption] > 1 or caption in captions else caption
+                for name, caption in captions.items()
+            }
+
         numeric = {}
         for index, metric in enumerate(snapshot.metrics):
             values = (
-                METRIC_LABELS.get(metric.name, metric.name),
+                self._metric_labels[metric.name],
                 str(metric.value),
                 metric.data_type.value,
                 str(metric.oid),
@@ -774,11 +785,16 @@ class EmulatorPanel:
             if isinstance(metric.value, int):
                 numeric[metric.name] = metric.value
         self.metric_count.set(f"Всего: {len(snapshot.metrics)}")
-        if list(numeric) != self._numeric_names:
-            self._numeric_names = list(numeric)
-            labels = [METRIC_LABELS.get(name, name) for name in numeric]
-            self.metric_picker.configure(values=labels)
-            self.selected_metric.set(labels[0] if labels else "")
+        numeric_names = list(numeric)
+        numeric_names_changed = numeric_names != self._numeric_names
+        if labels_changed or numeric_names_changed:
+            selected = 0 if numeric_names_changed else self.metric_picker.current()
+            self._numeric_names = numeric_names
+            self.metric_picker.configure(values=[self._metric_labels[name] for name in numeric])
+            if numeric_names:
+                self.metric_picker.current(max(0, selected))
+            else:
+                self.selected_metric.set("")
         if not self._history or snapshot.elapsed > self._history[-1][0]:
             self._history.append((snapshot.elapsed, numeric))
             while snapshot.elapsed - self._history[0][0] > 60:

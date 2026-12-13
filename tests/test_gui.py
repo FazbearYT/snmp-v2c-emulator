@@ -384,6 +384,108 @@ def test_chart_handles_counter64_values_with_a_small_difference(window):
     assert panel.chart_value.get() == str(2**64 - 1)
 
 
+def test_monitor_distinguishes_numeric_metrics_with_the_same_caption(window):
+    root, panel = window
+    metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()
+    cpu = next(metric for metric in metrics if metric.name == "cpu_usage")
+    temperature = next(metric for metric in metrics if metric.name == "temperature")
+    named_like_cpu = replace(cpu, name="Загрузка процессора", oid=metrics[-1].oid, value=73)
+    panel._show_metrics(PanelSnapshot(metrics=(cpu, named_like_cpu, temperature), elapsed=0.1))
+
+    cards = {caption.cget("text"): value.cget("text") for caption, value in panel._summary}
+    assert cards["cpu_usage"] == f"{cpu.value}%"
+    assert cards["Загрузка процессора"] == "73"
+    assert panel.table.item("cpu_usage", "values") == (
+        "cpu_usage",
+        str(cpu.value),
+        "Integer32",
+        str(cpu.oid),
+    )
+    assert panel.table.item(named_like_cpu.name, "values") == (
+        "Загрузка процессора",
+        "73",
+        "Integer32",
+        str(named_like_cpu.oid),
+    )
+
+    labels = panel.metric_picker["values"]
+    assert labels == ("cpu_usage", "Загрузка процессора", "Температура")
+    assert panel.chart_value.get() == f"{cpu.value}%"
+
+    panel.metric_picker.current(1)
+    panel.metric_picker.event_generate("<<ComboboxSelected>>")
+    assert panel.chart_value.get() == "73"
+
+    panel.table.selection_set("cpu_usage")
+    root.update()
+    assert panel.metric_picker.current() == 0
+    assert panel.chart_value.get() == f"{cpu.value}%"
+
+
+@pytest.mark.parametrize(("prefix_length", "scrollable"), [(30, False), (180, True)])
+def test_chart_picker_exposes_the_end_of_long_metric_labels(window, prefix_length, scrollable):
+    root, panel = window
+    root.geometry("960x660+0+0")
+    root.deiconify()
+    metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()
+    prefix = "W" * prefix_length
+    first = replace(metrics[0], name=f"{prefix}-A")
+    second = replace(metrics[1], name=f"{prefix}-B")
+    panel._show_metrics(PanelSnapshot(metrics=(first, second), elapsed=0.1))
+    root.update()
+
+    picker = panel.metric_picker
+    picker_width = picker.winfo_width()
+    popup = root.tk.call("ttk::combobox::PopdownWindow", str(picker))
+    listbox = f"{popup}.f.l"
+    root.tk.call("ttk::combobox::Post", str(picker))
+    try:
+        root.update()
+        assert picker.winfo_width() == picker_width
+        assert root.tk.call("winfo", "rootx", popup) >= root.winfo_rootx()
+        assert root.tk.call("winfo", "width", popup) > picker_width
+        scrollbars = [
+            child
+            for child in root.tk.call("winfo", "children", f"{popup}.f")
+            if root.tk.call("winfo", "class", child) == "TScrollbar"
+            and str(root.tk.call(child, "cget", "-orient")) == "horizontal"
+        ]
+        if scrollable:
+            (scrollbar,) = scrollbars
+            assert root.tk.call("winfo", "ismapped", scrollbar)
+            assert root.tk.call(listbox, "xview")[1] < 1
+            command = root.tk.splitlist(root.tk.call(scrollbar, "cget", "-command"))
+            root.tk.call(*command, "moveto", 1)
+            assert root.tk.call(listbox, "xview")[1] == 1
+        else:
+            assert not any(root.tk.call("winfo", "ismapped", bar) for bar in scrollbars)
+            assert root.tk.call(listbox, "xview") == (0.0, 1.0)
+
+        root.tk.call(listbox, "selection", "clear", 0, "end")
+        root.tk.call(listbox, "selection", "set", 1)
+        root.tk.call("ttk::combobox::LBSelected", listbox)
+        root.update()
+        assert panel.selected_metric.get() == second.name
+        assert panel.chart_value.get() == str(second.value)
+    finally:
+        root.tk.call("ttk::combobox::Unpost", str(picker))
+
+
+def test_monitor_uses_consistent_labels_when_a_text_metric_matches_a_caption(window):
+    _, panel = window
+    metrics = build_store(load_json_config(*panel.selected_paths())).snapshot()
+    cpu = next(metric for metric in metrics if metric.name == "cpu_usage")
+    description = next(metric for metric in metrics if metric.name == "description")
+    named_like_cpu = replace(description, name="Загрузка процессора")
+    panel._show_metrics(PanelSnapshot(metrics=(cpu, named_like_cpu), elapsed=0.1))
+
+    assert panel._summary[0][0].cget("text") == "cpu_usage"
+    assert panel.table.item(cpu.name, "values")[0] == "cpu_usage"
+    assert panel.table.item(named_like_cpu.name, "values")[0] == "Загрузка процессора"
+    assert panel.metric_picker["values"] == ("cpu_usage",)
+    assert panel.chart_value.get() == f"{cpu.value}%"
+
+
 def test_redesigned_profile_selector_and_monitor_stay_in_sync(window):
     root, panel = window
     panel.mode.set("preset")

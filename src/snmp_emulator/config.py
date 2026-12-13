@@ -21,6 +21,7 @@ from yaml.nodes import MappingNode, Node, ScalarNode
 
 from .domain.oid import ObjectIdentifier
 from .domain.types import SnmpDataType, encode_octet_string, validate_snmp_value
+from .paths import filesystem_path
 
 NonEmptyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -352,7 +353,7 @@ def validation_message(
 def load_config(path: str | Path) -> EmulatorConfig:
     source = Path(path)
     try:
-        with source.open(encoding="utf-8") as stream:
+        with filesystem_path(source).open(encoding="utf-8") as stream:
             document = yaml.load(stream, Loader=UniqueKeySafeLoader)
         return EmulatorConfig.model_validate(document)
     except OSError as exc:
