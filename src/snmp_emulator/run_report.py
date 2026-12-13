@@ -12,17 +12,17 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from .config import EmulatorConfig
+from .paths import WINDOWS_LITERAL_PATH_PREFIXES, filesystem_path, windows_reserved_name
 
 LOGGER = logging.getLogger(__name__)
 
 MAX_REPORT_STEM_LENGTH = 48
 WINDOWS_INVALID_PATH_CHARACTERS = re.compile(r'[<>:"|?*\x00-\x1f]')
-WINDOWS_LITERAL_PATH_PREFIXES = ("\\\\?\\", "\\\\.\\")
 
 
 def utc_now() -> datetime:
@@ -119,23 +119,6 @@ def build_report(
     }
 
 
-def _windows_reserved_name(name: str) -> bool:
-    if hasattr(os.path, "isreserved"):
-        return os.path.isreserved(name)
-    return name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved()
-
-
-def _report_io_path(path: Path) -> Path:
-    if os.name != "nt" or path.drive.startswith(WINDOWS_LITERAL_PATH_PREFIXES):
-        return path
-    absolute = Path(os.path.abspath(path))
-    if any(_windows_reserved_name(name) for name in absolute.parts[1:]):
-        return path
-    if absolute.drive.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + str(absolute)[2:])
-    return Path("\\\\?\\" + str(absolute))
-
-
 def _validate_windows_report_path(path: Path) -> None:
     literal_names = path.drive.startswith(WINDOWS_LITERAL_PATH_PREFIXES)
     names_path = path if literal_names else Path(os.path.normpath(path))
@@ -144,7 +127,7 @@ def _validate_windows_report_path(path: Path) -> None:
         if name == "..":
             continue
         if WINDOWS_INVALID_PATH_CHARACTERS.search(name) or (
-            not literal_names and _windows_reserved_name(name)
+            not literal_names and windows_reserved_name(name)
         ):
             raise OSError(f"invalid Windows report path component {name!r}: {path}")
 
@@ -208,7 +191,7 @@ def _existing_report_directory(path: Path) -> Path | None:
 def validate_report_destination(path: Path) -> Path:
     if os.name == "nt":
         _validate_windows_report_path(path)
-    io_path = _report_io_path(path)
+    io_path = filesystem_path(path)
     destination = io_path.resolve()
     if destination.exists() and not destination.is_file():
         raise OSError(f"report destination is not a regular file: {destination}")
@@ -224,7 +207,7 @@ def validate_report_destination(path: Path) -> Path:
 
 def save_report(path: Path, document: dict[str, Any]) -> None:
     """Write to a temporary file and replace the destination atomically."""
-    path = _report_io_path(Path(path))
+    path = filesystem_path(Path(path))
     temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -9,6 +9,7 @@ import pytest
 
 from snmp_emulator import __main__ as cli
 from snmp_emulator import run_report
+from snmp_emulator.paths import filesystem_path
 from snmp_emulator.run_report import save_report
 
 EXAMPLE_CONFIG = Path(__file__).parents[1] / "examples" / "device.yaml"
@@ -258,10 +259,35 @@ def test_long_windows_report_hard_link_to_config_is_rejected(monkeypatch, tmp_pa
         extended.parent.parent.rmdir()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows legacy total-path limit")
+@pytest.mark.parametrize("format", ["yaml", "json"])
+def test_reads_ordinary_long_windows_configuration(tmp_path, capsys, format) -> None:
+    relative = Path("x" * 110) / ("y" * 150)
+    extended = Path("\\\\?\\" + str(tmp_path.resolve())) / relative
+    inputs = [EXAMPLE_CONFIG] if format == "yaml" else [JSON_DEVICE, JSON_SCENARIO]
+    extended.mkdir(parents=True)
+    try:
+        for path in inputs:
+            (extended / path.name).write_bytes(path.read_bytes())
+        paths = [str(tmp_path / relative / path.name) for path in inputs]
+        args = (
+            ["--config", paths[0]]
+            if format == "yaml"
+            else ["--device-config", paths[0], "--scenario", paths[1]]
+        )
+        assert cli.main([*args, "--check-config"]) == 0
+        assert "configuration is valid" in capsys.readouterr().out
+    finally:
+        for path in inputs:
+            (extended / path.name).unlink(missing_ok=True)
+        extended.rmdir()
+        extended.parent.rmdir()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UNC namespace")
 def test_windows_report_io_path_keeps_unc_share_and_normalizes_relative_components() -> None:
     path = Path(r"\\server.invalid\reports\unused\..\report.json")
-    assert str(run_report._report_io_path(path)) == r"\\?\UNC\server.invalid\reports\report.json"
+    assert str(filesystem_path(path)) == r"\\?\UNC\server.invalid\reports\report.json"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Literal Windows path namespace")
