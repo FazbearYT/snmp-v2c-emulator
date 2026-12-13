@@ -7,7 +7,7 @@ from tkinter import filedialog, ttk
 
 from . import gui_dialogs as messagebox
 from .config import ConfigurationError
-from .config_editor import read_device, read_scenario
+from .config_editor import check_distinct_paths, read_device, read_scenario
 from .gui_theme import BORDER, FOCUS, RED, SURFACE, apply_theme
 from .gui_widgets import PathEntry, Scrollbar
 from .paths import filesystem_path
@@ -146,8 +146,9 @@ class PairDialog(tk.Toplevel):
     def confirm(self) -> None:
         device, scenario = (Path(value.get()) for value in self.paths)
         try:
-            if filesystem_path(device).resolve() == filesystem_path(scenario).resolve():
-                raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
+            check_distinct_paths(
+                filesystem_path(device).resolve(), filesystem_path(scenario).resolve()
+            )
             if self.saving:
                 existing = "\n".join(
                     str(path) for path in (device, scenario) if filesystem_path(path).is_file()

@@ -169,7 +169,7 @@ def validate_pair(device: dict[str, Any], scenario: dict[str, Any]) -> EmulatorC
         raise EditorValidationError(_binding_issues(device_model, scenario_model, exc)) from exc
 
 
-def _check_distinct_paths(device: Path, scenario: Path) -> None:
+def check_distinct_paths(device: Path, scenario: Path) -> None:
     if device == scenario or (device.exists() and scenario.exists() and device.samefile(scenario)):
         raise ConfigurationError("Для устройства и сценария нужны разные файлы.")
 
@@ -251,7 +251,7 @@ def _write_pair(device: Path, scenario: Path, device_text: str, scenario_text: s
 
         device_temp.replace(device)
         try:
-            _check_distinct_paths(device, scenario)
+            check_distinct_paths(device, scenario)
             scenario_temp.replace(scenario)
         except (OSError, ConfigurationError) as save_error:
             try:
@@ -287,11 +287,11 @@ def save_pair(
     try:
         device_file = filesystem_path(Path(device_path)).resolve()
         scenario_file = filesystem_path(Path(scenario_path)).resolve()
-        _check_distinct_paths(device_file, scenario_file)
+        check_distinct_paths(device_file, scenario_file)
         device_text = json.dumps(device, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
         scenario_text = json.dumps(scenario, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
         with _lock_destinations((device_file, scenario_file)):
-            _check_distinct_paths(device_file, scenario_file)
+            check_distinct_paths(device_file, scenario_file)
             for path in (device_file, scenario_file):
                 if path.exists() and not path.is_file():
                     raise ConfigurationError(f"Выберите путь к файлу: {path}")

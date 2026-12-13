@@ -338,6 +338,33 @@ def test_editor_confirms_and_reopens_a_pair_on_an_ordinary_long_windows_path(
         extended.parent.rmdir()
 
 
+def test_save_rejects_hard_link_to_other_destination_before_overwrite_prompt(
+    window, tmp_path, monkeypatch
+):
+    _, panel = window
+    editor = open_step_editor(panel)
+    device = tmp_path / "device.json"
+    scenario = tmp_path / "scenario.json"
+    original = b"original data"
+    device.write_bytes(original)
+    scenario.hardlink_to(device)
+    dialog = choose_paths(editor, monkeypatch, device, scenario, saving=True)
+
+    prompts = []
+
+    def record_confirmation(_title, message, **_kwargs):
+        prompts.append(message)
+        return False
+
+    monkeypatch.setattr(gui_pair_dialog.messagebox, "askyesno", record_confirmation)
+    dialog.confirm_button.invoke()
+    assert not prompts
+    assert dialog.winfo_exists()
+    assert "разные файлы" in dialog.error.get("1.0", "end")
+    assert device.read_bytes() == scenario.read_bytes() == original
+    assert device.samefile(scenario)
+
+
 def test_save_confirms_replacing_both_files_together(window, tmp_path, monkeypatch):
     _, panel = window
     editor = open_step_editor(panel)
