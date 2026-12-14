@@ -450,7 +450,8 @@ def test_reports_nested_application_error(
 
 
 @pytest.mark.asyncio
-async def test_sigterm_requests_graceful_application_stop() -> None:
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_sigterm_requests_graceful_application_stop(repeat: bool) -> None:
     class SignalLoop:
         def __init__(self) -> None:
             self.callback: object | None = None
@@ -467,6 +468,8 @@ async def test_sigterm_requests_graceful_application_stop() -> None:
     class WaitingApplication:
         def __init__(self) -> None:
             self.started = asyncio.Event()
+            self.cleanup_started = asyncio.Event()
+            self.finish_cleanup = asyncio.Event()
             self.stopped = False
 
         async def run(self) -> None:
@@ -474,17 +477,23 @@ async def test_sigterm_requests_graceful_application_stop() -> None:
             try:
                 await asyncio.Event().wait()
             finally:
+                self.cleanup_started.set()
+                await self.finish_cleanup.wait()
                 self.stopped = True
 
     loop = SignalLoop()
     application = WaitingApplication()
     task = asyncio.create_task(cli.run_application(application, loop=loop))
-    await application.started.wait()
+    await asyncio.wait_for(application.started.wait(), timeout=2)
     assert callable(loop.callback)
 
     loop.callback()
+    await asyncio.wait_for(application.cleanup_started.wait(), timeout=2)
+    if repeat:
+        loop.callback()
+    application.finish_cleanup.set()
 
-    assert await task is True
+    assert await asyncio.wait_for(task, timeout=2) is True
     assert application.stopped
     assert loop.removed == signal.SIGTERM
 

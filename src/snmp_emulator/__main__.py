@@ -46,6 +46,8 @@ async def run_application(
 
     def request_stop() -> None:
         nonlocal stop_requested
+        if stop_requested:
+            return
         stop_requested = True
         if current_task is not None:
             current_task.cancel()
